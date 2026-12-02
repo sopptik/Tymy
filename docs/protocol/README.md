@@ -84,6 +84,8 @@ u Entra ID (workplace join), drží jeho PRT a tokeny vydává aplikacím přes 
   "status", "subStatus", "tag"}}`.
 - Broker nevrací refresh token: další tokeny (Graph, Outlook…) i obnova jdou přes
   `acquireTokenSilently` s účtem z odpovědi.
+- ✅ Přihlášení z okna Tymy („Přihlásit přes Microsoft Intune“) ověřeno uživatelem
+  2026-12-02 se školním účtem (chaty se načetly).
 - Tymy: v klíčence se místo refresh tokenu uloží `broker:` + JSON účtu od brokeru
   (žádné tajemství), autorita účtu = tenant; tokeny pro skypetoken i Graph se berou tiše.
 - Kód: `crates/api/src/auth/broker.rs`; ladění `tymy-cli broker [--login] [--silent

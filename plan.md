@@ -54,7 +54,8 @@ Požadavky a rozhodnutí, jak je zadal uživatel:
   `tymy-cli broker`. Uživatel nainstaloval intune-portal (2026-12-02, „nainstalováno,
   pokračuj“) a `tymy-cli broker --login` vrátil token Teams pro školní tenant. ✅ Krok 2:
   tlačítko „Přihlásit přes Microsoft Intune“ v okně přihlášení, účet uložený jako účet
-  brokeru, tokeny (skypetoken, Graph) tiše přes `acquireTokenSilently`.
+  brokeru, tokeny (skypetoken, Graph) tiše přes `acquireTokenSilently`. Uživatel
+  (2026-12-02): „funguje to“ → přihlášení školního účtu z okna ověřeno.
 - **Typy účtů:** pracovní/školní (M365) **i** osobní (Teams free).
 - **Backend:** interní (nedokumentovaná) API Teams web klienta, ne Microsoft Graph.
 - **Hovory:** pokus o nativní implementaci (výzkum), ne vložený web.
