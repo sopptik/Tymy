@@ -43,6 +43,10 @@ Požadavky a rozhodnutí, jak je zadal uživatel:
   ✅ Obojí: `:-)`, `:D`, `;)`, `<3`, `(y)`… se po mezeře, novém řádku nebo při odeslání převede
   na emoji (ne uvnitř slova ani v `kódu`). Po „:“ a dvou znacích nabídka emoji podle
   zkratek GitHubu (knihovna `emojis`, ↑↓ Enter/Tab Esc), dopsaná `:smile:` se převede sama.
+- **Přihlášení v prohlížeči selhává (2026-12-02):** uživatel poslal chybu `AADSTS50011`
+  (redirect URI `http://localhost:<port>/` neodpovídá aplikaci `1fec8e78-…`), pracovní účet,
+  přihlašoval se rovnou v prohlížeči. ✅ Hlavní tlačítko teď přihlašuje kódem zařízení,
+  prohlížeč je druhá volba; na stránce přihlášení v prohlížeči je „Přihlásit kódem“.
 - **Typy účtů:** pracovní/školní (M365) **i** osobní (Teams free).
 - **Backend:** interní (nedokumentovaná) API Teams web klienta, ne Microsoft Graph.
 - **Hovory:** pokus o nativní implementaci (výzkum), ne vložený web.

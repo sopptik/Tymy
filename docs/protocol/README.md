@@ -42,6 +42,10 @@ Device code flow může být v organizaci zablokovaný podmíněným přístupem
 - Návratová adresa (`redirect_uri` v `endpoints.toml`): výchozí `http://localhost` ✅
   (port se doplní, kód převezme místní server Tymy). Ověřeno 2026-11-04 s pracovním účtem,
   kterému organizace blokuje device code (`53003`).
+- ❌ 2026-12-02: pracovní účet, `http://localhost:<port>/` → `AADSTS50011` („redirect URI …
+  does not match the redirect URIs configured for the application '1fec8e78-…'“), dvakrát
+  po sobě s různými porty. Seznam návratových adres patří aplikaci Microsoftu, Tymy ho
+  nezmění. Výchozí přihlášení je proto kód zařízení, prohlížeč je druhá volba.
 - `https://login.microsoftonline.com/common/oauth2/nativeclient` v systémovém prohlížeči
   **nefunguje** ✅: Microsoft adresu s kódem hned přesměruje na `/common/wrongplace`
   („Toto není správná stránka“) a kód se ztratí. Funguje jen ve vestavěném prohlížeči,

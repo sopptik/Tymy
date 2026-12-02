@@ -367,6 +367,8 @@ pub enum Msg {
     CancelLogin,
     /// Přihlášení v prohlížeči (authorization code + PKCE).
     StartBrowserLogin(AccountKind),
+    /// Z přihlášení v prohlížeči přejít na přihlášení kódem.
+    LoginWithCode,
     /// Text vložený do pole pro adresu z prohlížeče.
     BrowserLoginInput(String),
     /// Obsah schránky po návratu do okna (možná adresa z prohlížeče).
@@ -786,6 +788,7 @@ impl Msg {
             Msg::LoginDone(r) => debug!(result = ok(r.is_ok()), "update: LoginDone"),
             Msg::CancelLogin => debug!("update: CancelLogin"),
             Msg::StartBrowserLogin(kind) => debug!(%kind, "update: StartBrowserLogin"),
+            Msg::LoginWithCode => debug!("update: LoginWithCode"),
             Msg::BrowserLoginInput(_) => debug!("update: BrowserLoginInput"),
             Msg::LoginClipboard(c) => debug!(some = c.is_some(), "update: LoginClipboard"),
             Msg::BrowserCode(r) => debug!(result = ok(r.is_ok()), "update: BrowserCode"),
@@ -3642,6 +3645,12 @@ impl App {
                 self.fail(e)
             }
             Msg::StartBrowserLogin(kind) => self.start_browser_login(kind),
+            Msg::LoginWithCode => {
+                self.login_task = None;
+                self.browser_login = None;
+                self.redeeming = false;
+                self.update(Msg::StartLogin(self.login_kind))
+            }
             Msg::BrowserLoginInput(text) => {
                 self.login_input = text.clone();
                 self.accept_login_input(&text, true)
@@ -6620,6 +6629,8 @@ impl App {
                 })
                 .style(muted),
                 space().height(18),
+                // Kód je výchozí: přihlášení v prohlížeči (návrat na localhost) Microsoft
+                // u client id Teams od 2026-12 odmítá (AADSTS50011), viz docs/protocol.
                 button(
                     text("Přihlásit pracovní / školní účet")
                         .center()
@@ -6628,19 +6639,22 @@ impl App {
                 .width(Length::Fill)
                 .padding([11, 20])
                 .style(style::primary)
-                .on_press_maybe((!busy).then_some(Msg::StartBrowserLogin(AccountKind::Work))),
+                .on_press_maybe((!busy).then_some(Msg::StartLogin(AccountKind::Work))),
                 button(
-                    text("Přihlásit pracovní účet kódem")
+                    text("Přihlásit pracovní účet v prohlížeči")
                         .center()
                         .width(Length::Fill)
                 )
                 .width(Length::Fill)
                 .padding([11, 20])
                 .style(style::secondary)
-                .on_press_maybe((!busy).then_some(Msg::StartLogin(AccountKind::Work))),
-                text("Kódem se lze přihlásit i z jiného zařízení; některé organizace ho blokují.")
-                    .size(11)
-                    .style(muted),
+                .on_press_maybe((!busy).then_some(Msg::StartBrowserLogin(AccountKind::Work))),
+                text(
+                    "Přihlášení kódem funguje i z jiného zařízení. V prohlížeči jen pro \
+                      organizace, které kód blokují; Microsoft ho teď může odmítnout."
+                )
+                .size(11)
+                .style(muted),
                 button(
                     text("Přihlásit osobní účet (experimentální)")
                         .center()
@@ -6730,6 +6744,20 @@ impl App {
             })
             .size(12)
             .style(style::accent),
+        );
+        col = col.push(space().height(4)).push(
+            text(
+                "Hlásí Microsoft chybu AADSTS50011 (redirect URI does not match)? \
+                 Přihlaste se kódem.",
+            )
+            .size(12)
+            .style(muted),
+        );
+        col = col.push(
+            button(text("Přihlásit kódem").size(13))
+                .padding([6, 12])
+                .style(style::secondary)
+                .on_press(Msg::LoginWithCode),
         );
         col.into()
     }
