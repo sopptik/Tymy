@@ -55,6 +55,27 @@ Device code flow může být v organizaci zablokovaný podmíněným přístupem
 - Politika vyžadující spravované zařízení (`53003` se stavem zařízení „Unregistered“ i v
   prohlížeči) neprojde ani tak.
 
+### Systémový broker (microsoft-identity-broker) 🔬 rozpracováno
+Organizace s podmíněným přístupem vyžadujícím registrované zařízení (`53003`, stav
+„Unregistered“, ověřeno 2026-12-02 u školního účtu) pustí jen tokeny vydané pro
+registrované zařízení. Oficiální cesta na Linuxu je **microsoft-identity-broker**
+(packages.microsoft.com; instaluje ho i Edge / `intune-portal`): zařízení zaregistruje
+u Entra ID (workplace join), drží jeho PRT a tokeny vydává aplikacím přes D-Bus.
+
+- D-Bus relace: služba `com.microsoft.identity.broker1`, objekt
+  `/com/microsoft/identity/broker1`, rozhraní `com.microsoft.identity.Broker1`.
+- Metody `getAccounts`, `acquireTokenInteractively`, `acquireTokenSilently`: vstup tři
+  řetězce (`"0.0"`, correlation id, JSON požadavek), výstup JSON řetězec.
+- Požadavek `{"authParameters": {authority, clientId, redirectUri, requestedScopes,
+  username?, account?, prompt?, additionalQueryParametersForAuthorization}}`, odpověď
+  `{"brokerTokenResponse": {accessToken, idToken, expiresOn, account}}` nebo `{"error": …}`.
+  Tvar podle reimplementace Himmelblau a MSAL, **NEOVĚŘENO** proti skutečnému brokeru;
+  ověřit `dbus-monitor --session "destination=com.microsoft.identity.broker1"` při
+  přihlášení z Edge.
+- Broker nevrací refresh token: další tokeny (Graph, Outlook…) i obnova jdou přes
+  `acquireTokenSilently` s účtem z odpovědi.
+- Kód: `crates/api/src/auth/broker.rs`; ladění `tymy-cli broker [--login] [--tenant T]`.
+
 ## 2. Výměna za skypetoken
 
 - Pracovní: `POST https://authsvc.teams.microsoft.com/v1.0/authz`, `Authorization: Bearer <access token>`, prázdné tělo ✅

@@ -3,12 +3,14 @@
 //! Tok: OAuth2 (device code, nebo authorization code + PKCE v prohlížeči) → access token pro `skype_scope` → výměna na authsvc
 //! za *skypetoken* + regionální adresy služeb. Skypetoken se pak posílá chat službě.
 
+mod broker;
 mod browser;
 mod device_code;
 mod skype;
 mod store;
 mod token;
 
+pub use broker::{Broker, BrokerAccount, BrokerToken};
 pub use browser::{BrowserLogin, redeem_code, start_browser_login};
 pub use device_code::{DeviceCode, poll_device_code, refresh, start_device_code};
 pub(crate) use skype::trusted;

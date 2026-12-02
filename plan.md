@@ -47,6 +47,13 @@ Požadavky a rozhodnutí, jak je zadal uživatel:
   (redirect URI `http://localhost:<port>/` neodpovídá aplikaci `1fec8e78-…`), pracovní účet,
   přihlašoval se rovnou v prohlížeči. ✅ Hlavní tlačítko teď přihlašuje kódem zařízení,
   prohlížeč je druhá volba; na stránce přihlášení v prohlížeči je „Přihlásit kódem“.
+- **Školní účet a 53003 (2026-12-02):** „jak to že dřív přihlášení fungovalo?“ → 4. 11. prošel
+  prohlížeč (škola blokuje jen kód), dnes Microsoft odmítá návrat na localhost (`50011`).
+  „začni s implementací microsoft-identity-broker“: 🔬 krok 1 hotový: klient brokeru přes
+  D-Bus (`auth/broker.rs`: dostupnost, účty, interaktivní a tiché získání tokenu) a
+  `tymy-cli broker`. Další kroky: nainstalovat broker, ověřit tvar JSON naživo, uložit
+  účet „přes broker“ (bez refresh tokenu, obnova `acquireTokenSilently`) a tlačítko
+  v okně přihlášení.
 - **Typy účtů:** pracovní/školní (M365) **i** osobní (Teams free).
 - **Backend:** interní (nedokumentovaná) API Teams web klienta, ne Microsoft Graph.
 - **Hovory:** pokus o nativní implementaci (výzkum), ne vložený web.

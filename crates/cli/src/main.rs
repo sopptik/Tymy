@@ -119,6 +119,15 @@ enum Command {
         #[arg(long)]
         direct: bool,
     },
+    /// Ladění: systémový microsoft-identity-broker (D-Bus). Bez voleb vypíše, zda běží
+    /// a jaké účty zná; `--login` zkusí interaktivní přihlášení a vypíše jen nároky tokenu.
+    Broker {
+        #[arg(long)]
+        login: bool,
+        /// Tenant (id nebo doména) pro autoritu; jinak `organizations`.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
     /// Ladění: získá access token pro rozsah a vypíše jen jeho nároky (aud, scp, appid).
     Token {
         /// Rozsah, např. `https://outlook.office.com/.default`.
@@ -381,6 +390,39 @@ async fn main() -> Result<()> {
                 .ups_debug(method, &path, body.as_ref(), direct)
                 .await?;
             println!("{status} {text}");
+            Ok(())
+        }
+        Command::Broker { login, tenant } => {
+            let authority = tenant.map(|t| format!("https://login.microsoftonline.com/{t}"));
+            let ep = config.endpoints(AccountKind::Work, authority.as_deref());
+            let broker = auth::Broker::connect().await?;
+            if !broker.available().await {
+                println!(
+                    "microsoft-identity-broker v D-Bus relaci neběží \
+                     (balíček microsoft-identity-broker z packages.microsoft.com)"
+                );
+                return Ok(());
+            }
+            println!("broker: běží");
+            match broker.accounts(&ep).await {
+                Ok(accounts) => {
+                    println!("účty: {}", accounts.len());
+                    for a in &accounts {
+                        println!("  - {}", a.username().unwrap_or("(bez jména)"));
+                    }
+                }
+                Err(e) => println!("getAccounts: {e}"),
+            }
+            if login {
+                let t = broker.acquire_interactive(&ep).await?;
+                let c = tymy_api::auth::Claims::decode(&t.tokens.access_token)?;
+                println!("přihlášeno přes broker");
+                println!("aud:   {}", c.aud.as_deref().unwrap_or("-"));
+                println!("appid: {}", c.appid.as_deref().unwrap_or("-"));
+                println!("tid:   {}", c.tid.as_deref().unwrap_or("-"));
+                println!("scp:   {}", c.scp.as_deref().unwrap_or("-"));
+                println!("vyprší: {}", t.tokens.expires_at);
+            }
             Ok(())
         }
         Command::Token { scope } => {
