@@ -29,6 +29,8 @@ const SERVICE: &str = "com.microsoft.identity.broker1";
 const OBJECT: &str = "/com/microsoft/identity/broker1";
 const INTERFACE: &str = "com.microsoft.identity.Broker1";
 const PROTOCOL_VERSION: &str = "0.0";
+/// `authorizationType` tichého získání tokenu (viz [`AuthParameters`]).
+const SILENT_AUTHORIZATION_TYPE: u32 = 1;
 
 /// Návratová adresa brokeru (MSAL ji u desktopových klientů používá takto). NEOVĚŘENO.
 const BROKER_REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
@@ -50,6 +52,21 @@ impl BrokerAccount {
     }
 }
 
+/// Předpona uloženého přihlášení účtu přes broker (v klíčence místo refresh tokenu).
+const CREDENTIAL_PREFIX: &str = "broker:";
+
+/// Hodnota do klíčenky pro účet přihlášený přes broker: účet od brokeru (žádné tajemství,
+/// token drží broker), podle něj se pak tokeny získávají tiše.
+pub fn credential(account: &BrokerAccount) -> String {
+    format!("{CREDENTIAL_PREFIX}{}", account.0)
+}
+
+/// Je uložené přihlášení účtem brokeru? Pak vrátí účet.
+pub fn parse_credential(stored: &str) -> Option<BrokerAccount> {
+    let json = stored.strip_prefix(CREDENTIAL_PREFIX)?;
+    serde_json::from_str(json).ok().map(BrokerAccount)
+}
+
 /// Parametry požadavku na broker (zabalují se do `{"authParameters": …}`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +81,10 @@ struct AuthParameters<'a> {
     account: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<&'a str>,
+    /// Druh tichého získání; broker bez něj odpoví „GetTokenSilently called with invalid
+    /// type: 0“. Přijme 1, 3 a 4 (2, 5–10 odmítne), ověřeno naživo 2026-12-02.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization_type: Option<u32>,
     additional_query_parameters_for_authorization: Value,
 }
 
@@ -130,6 +151,10 @@ fn parse_token_response(json: &str) -> Result<BrokerToken> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| Error::Protocol(format!("odpověď brokeru není JSON: {e}")))?;
     if let Some(tok) = v.get("brokerTokenResponse") {
+        if tok.get("accessToken").is_none() {
+            // chyba bývá i uvnitř brokerTokenResponse
+            return Err(Error::Auth(broker_error(tok)));
+        }
         let resp: BrokerTokenResponse = serde_json::from_value(tok.clone())
             .map_err(|e| Error::Protocol(format!("brokerTokenResponse: {e}")))?;
         let account = resp.account.clone().map(BrokerAccount);
@@ -159,7 +184,20 @@ fn broker_error(v: &Value) -> String {
     if let Some(desc) = s("errorDescription").or_else(|| s("error_description")) {
         return format!("broker: {desc}");
     }
-    format!("broker vrátil neznámou odpověď: {v}")
+    // tělo může obsahovat tokeny: vypsat jen klíče a krátké hodnoty
+    let keys: Vec<String> = match v {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, val)| match val {
+                Value::String(t) if t.len() <= 80 => format!("{k}={t}"),
+                Value::Number(n) => format!("{k}={n}"),
+                Value::Bool(b) => format!("{k}={b}"),
+                _ => k.clone(),
+            })
+            .collect(),
+        _ => vec![],
+    };
+    format!("broker vrátil neznámou odpověď: {}", keys.join(", "))
 }
 
 /// Klient systémového brokeru přes D-Bus relaci.
@@ -239,6 +277,7 @@ impl Broker {
                 username: None,
                 account: None,
                 prompt: Some("SELECT_ACCOUNT"),
+                authorization_type: None,
                 additional_query_parameters_for_authorization: Value::Object(Default::default()),
             },
         };
@@ -264,6 +303,7 @@ impl Broker {
                 username: account.username(),
                 account: Some(&account.0),
                 prompt: None,
+                authorization_type: Some(SILENT_AUTHORIZATION_TYPE),
                 additional_query_parameters_for_authorization: Value::Object(Default::default()),
             },
         };
@@ -295,6 +335,19 @@ mod tests {
     }
 
     #[test]
+    fn credential_roundtrip() {
+        let a = BrokerAccount(serde_json::json!({"username": "u@x.cz", "homeAccountId": "h"}));
+        let stored = credential(&a);
+        assert!(stored.starts_with("broker:"));
+        assert_eq!(
+            parse_credential(&stored).unwrap().username(),
+            Some("u@x.cz")
+        );
+        // obyčejný refresh token není účet brokeru
+        assert!(parse_credential("0.AXoA-refresh").is_none());
+    }
+
+    #[test]
     fn surfaces_broker_errors() {
         let e = parse_token_response(r#"{"error":{"code":53003,"context":"device"}}"#).unwrap_err();
         assert!(matches!(e, Error::Auth(_)));
@@ -314,6 +367,7 @@ mod tests {
                 username: Some("u@x.cz"),
                 account: None,
                 prompt: Some("SELECT_ACCOUNT"),
+                authorization_type: None,
                 additional_query_parameters_for_authorization: Value::Object(Default::default()),
             },
         };

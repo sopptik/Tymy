@@ -55,7 +55,7 @@ Device code flow může být v organizaci zablokovaný podmíněným přístupem
 - Politika vyžadující spravované zařízení (`53003` se stavem zařízení „Unregistered“ i v
   prohlížeči) neprojde ani tak.
 
-### Systémový broker (microsoft-identity-broker) 🔬 rozpracováno
+### Systémový broker (microsoft-identity-broker) ✅ přihlášení ověřeno
 Organizace s podmíněným přístupem vyžadujícím registrované zařízení (`53003`, stav
 „Unregistered“, ověřeno 2026-12-02 u školního účtu) pustí jen tokeny vydané pro
 registrované zařízení. Oficiální cesta na Linuxu je **microsoft-identity-broker**
@@ -74,12 +74,20 @@ u Entra ID (workplace join), drží jeho PRT a tokeny vydává aplikacím přes 
 - Požadavek `{"authParameters": {authority, clientId, redirectUri, requestedScopes,
   username?, account?, prompt?, additionalQueryParametersForAuthorization}}`, odpověď
   `{"brokerTokenResponse": {accessToken, idToken, expiresOn, account}}` nebo `{"error": …}`.
-  Tvar podle reimplementace Himmelblau a MSAL, **NEOVĚŘENO** proti skutečnému brokeru;
-  ověřit `dbus-monitor --session "destination=com.microsoft.identity.broker1"` při
-  přihlášení z Edge.
+  Tvar podle reimplementace Himmelblau a MSAL. ✅ Ověřeno naživo 2026-12-02 (školní účet,
+  `53003` u kódu): `acquireTokenInteractively` s autoritou tenantu vrátil token
+  `aud=https://api.spaces.skype.com`; zařízení bylo předtím zaregistrované v Microsoft Intune.
+- `acquireTokenSilently` vyžaduje v `authParameters` pole `authorizationType`: bez něj
+  chyba „BrokerCore::GetTokenSilently called with invalid type: 0“; přijme 1, 3, 4,
+  odmítne 2, 5–10. Používáme 1 ✅ (tiše token pro Teams i `https://graph.microsoft.com`).
+  Chyba přichází uvnitř `brokerTokenResponse`: `{"error": {"context", "errorCode",
+  "status", "subStatus", "tag"}}`.
 - Broker nevrací refresh token: další tokeny (Graph, Outlook…) i obnova jdou přes
   `acquireTokenSilently` s účtem z odpovědi.
-- Kód: `crates/api/src/auth/broker.rs`; ladění `tymy-cli broker [--login] [--tenant T]`.
+- Tymy: v klíčence se místo refresh tokenu uloží `broker:` + JSON účtu od brokeru
+  (žádné tajemství), autorita účtu = tenant; tokeny pro skypetoken i Graph se berou tiše.
+- Kód: `crates/api/src/auth/broker.rs`; ladění `tymy-cli broker [--login] [--silent
+  [--scope S]] [--tenant T]`.
 
 ## 2. Výměna za skypetoken
 

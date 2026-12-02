@@ -124,6 +124,11 @@ enum Command {
     Broker {
         #[arg(long)]
         login: bool,
+        /// Tiché získání tokenu pro první známý účet (bez okna); volitelně pro daný rozsah.
+        #[arg(long)]
+        silent: bool,
+        #[arg(long)]
+        scope: Option<String>,
         /// Tenant (id nebo doména) pro autoritu; jinak `organizations`.
         #[arg(long)]
         tenant: Option<String>,
@@ -392,7 +397,12 @@ async fn main() -> Result<()> {
             println!("{status} {text}");
             Ok(())
         }
-        Command::Broker { login, tenant } => {
+        Command::Broker {
+            login,
+            silent,
+            scope,
+            tenant,
+        } => {
             let authority = tenant.map(|t| format!("https://login.microsoftonline.com/{t}"));
             let ep = config.endpoints(AccountKind::Work, authority.as_deref());
             let broker = auth::Broker::connect().await?;
@@ -404,14 +414,30 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             println!("broker: běží");
-            match broker.accounts(&ep).await {
+            let accounts = match broker.accounts(&ep).await {
                 Ok(accounts) => {
                     println!("účty: {}", accounts.len());
                     for a in &accounts {
                         println!("  - {}", a.username().unwrap_or("(bez jména)"));
                     }
+                    accounts
                 }
-                Err(e) => println!("getAccounts: {e}"),
+                Err(e) => {
+                    println!("getAccounts: {e}");
+                    vec![]
+                }
+            };
+            if silent {
+                let account = accounts
+                    .first()
+                    .ok_or_else(|| anyhow::anyhow!("broker nezná žádný účet"))?;
+                let scope = scope.unwrap_or_else(|| ep.skype_scope.clone());
+                let t = broker.acquire_silent(&ep, account, &scope).await?;
+                let c = tymy_api::auth::Claims::decode(&t.tokens.access_token)?;
+                println!("tiše získán token");
+                println!("aud:   {}", c.aud.as_deref().unwrap_or("-"));
+                println!("scp:   {}", c.scp.as_deref().unwrap_or("-"));
+                println!("vyprší: {}", t.tokens.expires_at);
             }
             if login {
                 let t = broker.acquire_interactive(&ep).await?;

@@ -11,6 +11,7 @@ mod store;
 mod token;
 
 pub use broker::{Broker, BrokerAccount, BrokerToken};
+pub use broker::{credential as broker_credential, parse_credential as parse_broker_credential};
 pub use browser::{BrowserLogin, redeem_code, start_browser_login};
 pub use device_code::{DeviceCode, poll_device_code, refresh, start_device_code};
 pub(crate) use skype::trusted;

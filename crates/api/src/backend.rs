@@ -181,24 +181,7 @@ impl TeamsBackend {
         {
             return Ok(s.clone());
         }
-        let account = &self.profile.account_id;
-        let refresh_token = self.credentials.load(account).await?.ok_or_else(|| {
-            Error::ReauthRequired(format!("pro účet {account} chybí uložené přihlášení"))
-        })?;
-        let tokens = auth::refresh(
-            &self.http,
-            &self.endpoints,
-            &refresh_token,
-            &self.endpoints.skype_scope,
-        )
-        .await?;
-        if let Some(new_rt) = tokens
-            .refresh_token
-            .as_deref()
-            .filter(|t| *t != refresh_token)
-        {
-            self.credentials.save(account, new_rt).await?;
-        }
+        let tokens = self.token_set(&self.endpoints.skype_scope).await?;
         let session =
             auth::exchange_for_skype_token(&self.http, &self.endpoints, &tokens.access_token)
                 .await?;
@@ -212,11 +195,25 @@ impl TeamsBackend {
         Ok(self.token_set(scope).await?.access_token)
     }
 
+    /// Tokeny pro rozsah: z refresh tokenu, u účtu přihlášeného přes systémový broker
+    /// tichým voláním brokeru (ten drží PRT zařízení, refresh token nemáme).
     async fn token_set(&self, scope: &str) -> Result<auth::TokenSet> {
         let account = &self.profile.account_id;
         let refresh_token = self.credentials.load(account).await?.ok_or_else(|| {
             Error::ReauthRequired(format!("pro účet {account} chybí uložené přihlášení"))
         })?;
+        if let Some(broker_account) = auth::parse_broker_credential(&refresh_token) {
+            let broker = auth::Broker::connect().await?;
+            let t = broker
+                .acquire_silent(&self.endpoints, &broker_account, scope)
+                .await?;
+            if let Some(new) = t.account.as_ref().filter(|a| a.0 != broker_account.0) {
+                self.credentials
+                    .save(account, &auth::broker_credential(new))
+                    .await?;
+            }
+            return Ok(t.tokens);
+        }
         let tokens = auth::refresh(&self.http, &self.endpoints, &refresh_token, scope).await?;
         if let Some(new_rt) = tokens
             .refresh_token
@@ -1910,6 +1907,23 @@ impl ChatBackend for TeamsBackend {
         *self.presence_watch.lock().await = users.to_vec();
         self.subscribe_presence().await
     }
+}
+
+/// Dokončí přihlášení přes systémový broker: místo refresh tokenu uloží účet brokeru.
+pub async fn complete_broker_login(
+    kind: AccountKind,
+    token: &auth::BrokerToken,
+    credentials: &dyn CredentialStore,
+) -> Result<Profile> {
+    let profile = auth::profile_from_tokens(kind, &token.tokens)?;
+    let account = token
+        .account
+        .as_ref()
+        .ok_or_else(|| Error::Auth("broker nevrátil účet".into()))?;
+    credentials
+        .save(&profile.account_id, &auth::broker_credential(account))
+        .await?;
+    Ok(profile)
 }
 
 /// Dokončí přihlášení: uloží refresh token a vrátí profil účtu.

@@ -12,7 +12,7 @@ use iced::widget::{
 };
 use iced::{Border, Color, Element, Font, Length, Subscription, Task, Theme};
 use tymy_api::auth::{self, BrowserLogin, CredentialStore, DeviceCode, SecretServiceStore};
-use tymy_api::{Http, TeamsBackend, complete_login};
+use tymy_api::{Http, TeamsBackend, complete_broker_login, complete_login};
 use tymy_config::{AccountRecord, CalendarSettings, Config, ThemeMode, autostart};
 use tymy_core::text::rich::{self, Block, QuoteKind};
 use tymy_core::text::{
@@ -360,6 +360,8 @@ impl CalendarState {
 pub enum Msg {
     Booted(Result<Option<Session>, Failure>),
     StartLogin(AccountKind),
+    /// Přihlášení pracovního účtu přes systémový broker (Microsoft Intune).
+    StartBrokerLogin,
     LoginCode(AccountKind, Result<DeviceCode, Failure>),
     /// Přihlášení dokončeno: id účtu.
     LoginDone(Result<AccountId, Failure>),
@@ -784,6 +786,7 @@ impl Msg {
                 "update: Booted"
             ),
             Msg::StartLogin(kind) => debug!(%kind, "update: StartLogin"),
+            Msg::StartBrokerLogin => debug!("update: StartBrokerLogin"),
             Msg::LoginCode(kind, r) => debug!(%kind, result = ok(r.is_ok()), "update: LoginCode"),
             Msg::LoginDone(r) => debug!(result = ok(r.is_ok()), "update: LoginDone"),
             Msg::CancelLogin => debug!("update: CancelLogin"),
@@ -3630,6 +3633,15 @@ impl App {
             }
 
             Msg::StartLogin(kind) => self.start_login(kind),
+            Msg::StartBrokerLogin => {
+                self.login_kind = AccountKind::Work;
+                self.browser_login = None;
+                self.error = None;
+                self.set_login(None, true);
+                let (task, handle) = Task::perform(broker_login(), Msg::LoginDone).abortable();
+                self.login_task = Some(handle.abort_on_drop());
+                task
+            }
             Msg::LoginCode(kind, Ok(code)) => {
                 self.set_login(Some(code.clone()), true);
                 let (task, handle) =
@@ -6655,6 +6667,28 @@ impl App {
                 )
                 .size(11)
                 .style(muted),
+                button(
+                    text("Přihlásit přes Microsoft Intune")
+                        .center()
+                        .width(Length::Fill)
+                )
+                .width(Length::Fill)
+                .padding([11, 20])
+                .style(style::secondary)
+                .on_press_maybe((!busy).then_some(Msg::StartBrokerLogin)),
+                text(
+                    "Pro organizace, které vyžadují registrované zařízení (chyba 53003). \
+                      Potřebuje nainstalovaný Microsoft Intune (intune-portal)."
+                )
+                .size(11)
+                .style(muted),
+                text(if busy {
+                    "Čekám na přihlášení…"
+                } else {
+                    ""
+                })
+                .size(12)
+                .style(style::accent),
                 button(
                     text("Přihlásit osobní účet (experimentální)")
                         .center()
@@ -10963,6 +10997,32 @@ async fn finish_login(kind: AccountKind, code: DeviceCode) -> Result<AccountId, 
     let ep = Config::load()?.endpoints(kind, None);
     let tokens = auth::poll_device_code(&Http::new()?, &ep, &code).await?;
     save_login(kind, tokens).await
+}
+
+/// Přihlášení přes systémový microsoft-identity-broker: broker otevře vlastní okno
+/// přihlášení, místo refresh tokenu se uloží jeho účet (viz `auth::broker`).
+async fn broker_login() -> Result<AccountId, Failure> {
+    let mut config = Config::load()?;
+    let ep = config.endpoints(AccountKind::Work, None);
+    let broker = auth::Broker::connect().await?;
+    if !broker.available().await {
+        return Err(Failure::from(tymy_core::Error::Auth(
+            "Systémový broker Microsoftu není nainstalovaný. Nainstalujte Microsoft Intune \
+             (balíček intune-portal z packages.microsoft.com)."
+                .into(),
+        )));
+    }
+    let token = broker.acquire_interactive(&ep).await?;
+    let store = SecretServiceStore::new().await?;
+    let profile = complete_broker_login(AccountKind::Work, &token, &store).await?;
+    // tiché obnovení pak jde na tenant účtu, ne na „organizations“
+    let authority = profile
+        .tenant_id
+        .as_ref()
+        .map(|t| format!("https://login.microsoftonline.com/{t}"));
+    config.upsert(AccountRecord::from_profile(&profile, authority));
+    config.save()?;
+    Ok(profile.account_id)
 }
 
 async fn finish_browser_login(

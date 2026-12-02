@@ -18,7 +18,7 @@ pub mod presence;
 mod realtime;
 pub mod sdp;
 
-pub use backend::{TeamsBackend, complete_login};
+pub use backend::{TeamsBackend, complete_broker_login, complete_login};
 pub use endpoints::{EndpointOverrides, Endpoints};
 pub use http::{Http, redact};
 pub use reqwest::Method;
