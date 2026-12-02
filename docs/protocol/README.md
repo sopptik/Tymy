@@ -65,7 +65,12 @@ u Entra ID (workplace join), drží jeho PRT a tokeny vydává aplikacím přes 
 - D-Bus relace: služba `com.microsoft.identity.broker1`, objekt
   `/com/microsoft/identity/broker1`, rozhraní `com.microsoft.identity.Broker1`.
 - Metody `getAccounts`, `acquireTokenInteractively`, `acquireTokenSilently`: vstup tři
-  řetězce (`"0.0"`, correlation id, JSON požadavek), výstup JSON řetězec.
+  řetězce (`"0.0"`, correlation id, JSON požadavek), výstup JSON řetězec. ✅ Podpisy `sss → s`
+  ověřeny introspekcí (microsoft-identity-broker 3.0.2, intune-portal 1.2610.8, Mint 22.3,
+  2026-12-02); dále `acquirePrtSsoCookie`, `cancelInteractiveFlow`, `getLinuxBrokerVersion`.
+  Služba je jen *activatable* (spustí ji první volání), na systémové sběrnici je ještě
+  `com.microsoft.identity.devicebroker1`. `getAccounts` s `{clientId, redirectUri}` ✅
+  odpovídá `{"accounts": []}` (před přihlášením přes broker).
 - Požadavek `{"authParameters": {authority, clientId, redirectUri, requestedScopes,
   username?, account?, prompt?, additionalQueryParametersForAuthorization}}`, odpověď
   `{"brokerTokenResponse": {accessToken, idToken, expiresOn, account}}` nebo `{"error": …}`.

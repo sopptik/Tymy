@@ -176,16 +176,20 @@ impl Broker {
         Ok(Self { conn })
     }
 
-    /// Je broker v relaci dostupný (má D-Bus jméno)? Nevolá žádnou jeho metodu.
+    /// Je broker v relaci dostupný? Stačí, že běží, nebo ho D-Bus umí spustit
+    /// (služba je „activatable“, spustí se až prvním voláním). Nevolá žádnou jeho metodu.
     pub async fn available(&self) -> bool {
-        let dbus = zbus::fdo::DBusProxy::new(&self.conn).await;
-        match dbus {
-            Ok(proxy) => proxy
-                .name_has_owner(SERVICE.try_into().expect("platné sběrnicové jméno"))
-                .await
-                .unwrap_or(false),
-            Err(_) => false,
+        let Ok(proxy) = zbus::fdo::DBusProxy::new(&self.conn).await else {
+            return false;
+        };
+        let name: zbus::names::BusName<'_> = SERVICE.try_into().expect("platné sběrnicové jméno");
+        if proxy.name_has_owner(name).await.unwrap_or(false) {
+            return true;
         }
+        proxy
+            .list_activatable_names()
+            .await
+            .is_ok_and(|names| names.iter().any(|n| n.as_str() == SERVICE))
     }
 
     /// Zavolá metodu brokeru; vrátí JSON řetězec odpovědi.
