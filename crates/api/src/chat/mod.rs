@@ -203,15 +203,30 @@ pub async fn send_typing(
     Ok(())
 }
 
+/// Co se ke zprávě posílá vedle HTML obsahu.
+#[derive(Default, Clone, Copy)]
+pub struct Extras<'a> {
+    pub display_name: Option<&'a str>,
+    /// Id vložených obrázků v media službě.
+    pub ams_references: &'a [String],
+    pub mentions: &'a [tymy_core::MentionRef],
+    /// Položky `properties.files` (viz [`crate::upload::file_property`]).
+    pub files: &'a [Value],
+}
+
 pub async fn send_html(
     http: &Http,
     session: &SkypeSession,
     conversation: &ConversationId,
     html: &str,
-    display_name: Option<&str>,
-    ams_references: &[String],
-    mentions: &[tymy_core::MentionRef],
+    extras: Extras<'_>,
 ) -> Result<SentMessage> {
+    let Extras {
+        display_name,
+        ams_references,
+        mentions,
+        files,
+    } = extras;
     let url = api_url(
         session,
         &[
@@ -238,6 +253,10 @@ pub async fn send_html(
     // zmínky: `itemid` = pořadí `<span … itemid="N">` v obsahu; seznam je JSON v řetězci
     if !mentions.is_empty() {
         body["properties"] = json!({ "mentions": mentions_property(mentions) });
+    }
+    // přílohy: pole jako JSON v řetězci (jako `properties.files` přijatých zpráv)
+    if !files.is_empty() {
+        body["properties"]["files"] = json!(Value::Array(files.to_vec()).to_string());
     }
     let resp = authed(http.client.post(url), session)
         .json(&body)
@@ -904,6 +923,9 @@ mod tests {
                     json!([{"@type": "http://schema.skype.com/Mention", "itemid": 0,
                             "mri": "8:orgid:j", "mentionType": "person", "displayName": "Jan Novák"}])
                 );
+                let files: Value =
+                    serde_json::from_str(body["properties"]["files"].as_str().unwrap()).unwrap();
+                assert_eq!(files, json!([{"fileName": "a.pdf", "state": "active"}]));
                 ResponseTemplate::new(201)
                     .set_body_json(json!({"OriginalArrivalTime": 1700000000000i64}))
             })
@@ -916,12 +938,15 @@ mod tests {
             &s,
             &"19:abc@thread.v2".into(),
             "<p>Ahoj</p>",
-            Some("Jan"),
-            &["0-weu-d1-x".to_owned()],
-            &[tymy_core::MentionRef {
-                mri: "8:orgid:j".into(),
-                name: "Jan Novák".into(),
-            }],
+            Extras {
+                display_name: Some("Jan"),
+                ams_references: &["0-weu-d1-x".to_owned()],
+                mentions: &[tymy_core::MentionRef {
+                    mri: "8:orgid:j".into(),
+                    name: "Jan Novák".into(),
+                }],
+                files: &[json!({"fileName": "a.pdf", "state": "active"})],
+            },
         )
         .await
         .unwrap();

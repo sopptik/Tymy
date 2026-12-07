@@ -1117,6 +1117,116 @@ impl TeamsBackend {
         })
     }
 
+    /// Komu nasdílet soubor poslaný do chatu: object id členů vlákna kromě mě
+    /// (jen účty Microsoft 365, `8:orgid:…`).
+    async fn file_recipients(&self, conversation: &ConversationId) -> Result<Vec<String>> {
+        let members = self
+            .call(|s| async move { chat::thread_members(&self.http, &s, conversation).await })
+            .await?;
+        let me = self.profile.account_id.as_str();
+        Ok(members
+            .iter()
+            .filter_map(|m| m.as_str().strip_prefix("8:orgid:"))
+            .filter(|oid| *oid != me)
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Nahraje soubor do OneDrive (složka chatových souborů), nasdílí ho `recipients`
+    /// a vrátí položku pro `properties.files`.
+    async fn upload_chat_file(
+        &self,
+        path: &std::path::Path,
+        recipients: &[String],
+    ) -> Result<serde_json::Value> {
+        use reqwest::Method;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| Error::Other(format!("neplatný soubor {}", path.display())))?;
+        let children = self
+            .graph(
+                Method::GET,
+                "/v1.0/me/drive/root/children?$select=id,name,folder&$top=999",
+                None,
+            )
+            .await?;
+        let folder = match crate::upload::find_chat_folder(&children) {
+            Some(id) => id,
+            None => {
+                // OneDrive složku ještě nemá: založit (anglický název, jako nový účet)
+                let created = self
+                    .graph(
+                        Method::POST,
+                        "/v1.0/me/drive/root/children",
+                        Some(&serde_json::json!({
+                            "name": crate::upload::CHAT_FOLDER_NAMES[0],
+                            "folder": {},
+                            "@microsoft.graph.conflictBehavior": "replace",
+                        })),
+                    )
+                    .await?;
+                created["id"]
+                    .as_str()
+                    .ok_or_else(|| Error::Protocol("založená složka bez id".into()))?
+                    .to_owned()
+            }
+        };
+        let mut uploaded = None;
+        for attempt in 0..2 {
+            let token = self.graph_access_token().await?;
+            match crate::upload::upload(
+                &self.http,
+                crate::graph::GRAPH_BASE,
+                &token,
+                &folder,
+                &name,
+                path,
+            )
+            .await
+            {
+                Err(Error::Auth(msg)) if attempt == 0 => {
+                    tracing::info!(%msg, "Graph odmítl token při nahrávání, obnovuji");
+                    *self.graph_token.lock().await = None;
+                }
+                r => {
+                    uploaded = Some(r?);
+                    break;
+                }
+            }
+        }
+        let uploaded = uploaded
+            .ok_or_else(|| Error::Other("Graph: přihlášení se nepodařilo obnovit".into()))?;
+        let id = uploaded["id"]
+            .as_str()
+            .ok_or_else(|| Error::Protocol("nahraný soubor bez id".into()))?;
+        let item = self
+            .graph(
+                Method::GET,
+                &format!(
+                    "/v1.0/me/drive/items/{}?$select=id,name,webUrl,sharepointIds",
+                    crate::graph::encode_id(id)
+                ),
+                None,
+            )
+            .await?;
+        let link = if recipients.is_empty() {
+            // chat jen se mnou: odkaz nikomu dalšímu nesdílet
+            serde_json::json!({"link": {"webUrl": item["webUrl"]}})
+        } else {
+            self.graph(
+                Method::POST,
+                &format!(
+                    "/v1.0/me/drive/items/{}/createLink",
+                    crate::graph::encode_id(id)
+                ),
+                Some(&crate::upload::link_request(recipients)),
+            )
+            .await?
+        };
+        crate::upload::file_property(&item, &link)
+    }
+
     /// Ladění: GET na Graph.
     pub async fn graph_get(&self, path: &str) -> Result<serde_json::Value> {
         self.graph(reqwest::Method::GET, path, None).await
@@ -1389,11 +1499,24 @@ impl ChatBackend for TeamsBackend {
                 ams.push(id);
             }
         }
+        let mut files = vec![];
+        if !message.files.is_empty() {
+            let recipients = self.file_recipients(conversation).await?;
+            for path in &message.files {
+                files.push(self.upload_chat_file(path, &recipients).await?);
+            }
+        }
         let name = self.profile.display_name.as_deref();
         self.call(|s| {
-            let (html, ams, mentions) = (&html, &ams, &mentions);
+            let (html, ams, mentions, files) = (&html, &ams, &mentions, &files);
             async move {
-                chat::send_html(&self.http, &s, conversation, html, name, ams, mentions).await
+                let extras = chat::Extras {
+                    display_name: name,
+                    ams_references: ams,
+                    mentions,
+                    files,
+                };
+                chat::send_html(&self.http, &s, conversation, html, extras).await
             }
         })
         .await

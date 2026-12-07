@@ -34,6 +34,7 @@ use crate::clipboard::{self, Clip};
 use crate::emoji;
 use crate::mention;
 use crate::notify::{self, ReminderChoice};
+use crate::picker;
 use crate::shortcode;
 use crate::state::{
     PeerNames, channel_name, group_teams, is_empty_chat, is_me, is_unread, merge_messages,
@@ -616,6 +617,12 @@ pub enum Msg {
     Left(ConversationId, Result<(), Failure>),
     /// Otevřít/zavřít výběr emoji, přepnout jeho záložku, vložit emoji do psacího pole.
     ToggleEmoji,
+    /// Vybrat soubory k odeslání systémovým dialogem.
+    PickFiles,
+    /// Soubory vybrané v dialogu nebo přetažené do okna.
+    AddFiles(Vec<std::path::PathBuf>),
+    FilesPickFailed(String),
+    RemovePendingFile(usize),
     EmojiTab(Option<usize>),
     InsertEmoji(&'static str),
     /// Nabídka @zmínek: posun výběru, výběr (`None` = vybraná položka), zavření.
@@ -695,6 +702,10 @@ impl Msg {
             Msg::MentionMove(d) => trace!(d, "update: MentionMove"),
             Msg::ClearSearch => debug!("update: ClearSearch"),
             Msg::ToggleEmoji => debug!("update: ToggleEmoji"),
+            Msg::PickFiles => debug!("update: PickFiles"),
+            Msg::AddFiles(f) => debug!(n = f.len(), "update: AddFiles"),
+            Msg::FilesPickFailed(e) => debug!(%e, "update: FilesPickFailed"),
+            Msg::RemovePendingFile(i) => debug!(i, "update: RemovePendingFile"),
             Msg::ToggleChatPanel => debug!("update: ToggleChatPanel"),
             Msg::NewMeeting => debug!("update: NewMeeting"),
             Msg::WeekShift(d) => debug!(d, "update: WeekShift"),
@@ -1119,13 +1130,17 @@ pub struct PendingImage {
 struct Draft {
     text: String,
     images: Vec<PendingImage>,
+    files: Vec<std::path::PathBuf>,
     reply: Option<ReplyRef>,
     mentions: Vec<MentionRef>,
 }
 
 impl Draft {
     fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty() && self.reply.is_none()
+        self.text.trim().is_empty()
+            && self.images.is_empty()
+            && self.files.is_empty()
+            && self.reply.is_none()
     }
 }
 
@@ -1297,6 +1312,8 @@ pub struct App {
     tab: Tab,
     /// Obrázky vložené do psacího pole, čekající na odeslání.
     pending_images: Vec<PendingImage>,
+    /// Soubory z disku připravené k odeslání jako přílohy.
+    pending_files: Vec<std::path::PathBuf>,
     /// Rozepsané zprávy ostatních chatů (psací pole patří vždy otevřenému chatu).
     drafts: HashMap<ConversationId, Draft>,
     /// Rozepsaná @zmínka u kurzoru (nabídka lidí) a vybraná položka nabídky.
@@ -1321,6 +1338,8 @@ pub struct App {
     roster_loading: HashSet<ConversationId>,
     /// Obrázky právě odesílané (vrátí se při chybě).
     in_flight_images: Vec<PendingImage>,
+    /// Soubory právě odesílané (vrátí se při chybě).
+    in_flight_files: Vec<std::path::PathBuf>,
     /// Zpráva, na kterou se odpovídá, a odpověď právě odesílaná (vrátí se při chybě).
     replying: Option<ReplyRef>,
     in_flight_reply: Option<ReplyRef>,
@@ -1438,6 +1457,7 @@ impl App {
             media: HashMap::new(),
             tab: Tab::Chats,
             pending_images: vec![],
+            pending_files: vec![],
             drafts: HashMap::new(),
             emoji_open: false,
             emoji_tab: Some(0),
@@ -1453,6 +1473,7 @@ impl App {
             rosters: HashMap::new(),
             roster_loading: HashSet::new(),
             in_flight_images: vec![],
+            in_flight_files: vec![],
             replying: None,
             in_flight_reply: None,
             editing: None,
@@ -1688,6 +1709,9 @@ impl App {
             }) if _status == iced::event::Status::Ignored => Some(Msg::Escape),
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                 Some(Msg::MouseUp)
+            }
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(Msg::AddFiles(vec![path]))
             }
             _ => None,
         });
@@ -2735,6 +2759,17 @@ impl App {
     }
 
     /// Krátké oznámení nad vláknem.
+    /// Soubory jde posílat jen z pracovního účtu (OneDrive); jinak hláška.
+    fn files_unsupported(&mut self) -> Option<Task<Msg>> {
+        let kind = self.session().map(|s| s.profile.kind)?;
+        (kind != AccountKind::Work).then(|| {
+            self.show_toast_for(
+                "Soubory zatím umím posílat jen z pracovního účtu",
+                SAVED_TOAST_DURATION,
+            )
+        })
+    }
+
     fn show_toast(&mut self, toast: &str) -> Task<Msg> {
         self.show_toast_for(toast, TOAST_DURATION)
     }
@@ -2909,6 +2944,7 @@ impl App {
         let current = Draft {
             text: self.composer.text(),
             images: std::mem::take(&mut self.pending_images),
+            files: std::mem::take(&mut self.pending_files),
             reply: self.replying.take(),
             mentions: std::mem::take(&mut self.composer_mentions),
         };
@@ -2926,6 +2962,7 @@ impl App {
         self.composer
             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         self.pending_images = next.images;
+        self.pending_files = next.files;
         self.replying = next.reply;
         self.composer_mentions = next.mentions;
     }
@@ -5085,7 +5122,43 @@ impl App {
                 Task::none()
             }
             Msg::RemoveLastPending => {
-                self.pending_images.pop();
+                if self.pending_files.pop().is_none() {
+                    self.pending_images.pop();
+                }
+                Task::none()
+            }
+            Msg::PickFiles => {
+                if let Some(t) = self.files_unsupported() {
+                    return t;
+                }
+                Task::perform(picker::pick_files("Odeslat soubory"), |r| match r {
+                    Ok(files) => Msg::AddFiles(files),
+                    Err(e) => Msg::FilesPickFailed(e),
+                })
+            }
+            Msg::AddFiles(files) => {
+                if files.is_empty() || self.selected.is_none() {
+                    return Task::none();
+                }
+                if let Some(t) = self.files_unsupported() {
+                    return t;
+                }
+                for f in files {
+                    // jen běžné soubory (ne složky), každý jednou
+                    if f.is_file() && !self.pending_files.contains(&f) {
+                        self.pending_files.push(f);
+                    }
+                }
+                operation::focus(COMPOSER)
+            }
+            Msg::FilesPickFailed(e) => {
+                tracing::warn!(error = %e, "výběr souborů");
+                self.show_toast_for(&format!("Výběr souborů: {e}"), SAVED_TOAST_DURATION)
+            }
+            Msg::RemovePendingFile(i) => {
+                if i < self.pending_files.len() {
+                    self.pending_files.remove(i);
+                }
                 Task::none()
             }
             Msg::HoverMessage(id) => {
@@ -6182,12 +6255,17 @@ impl App {
                 ) else {
                     return Task::none();
                 };
-                if (text.is_empty() && self.pending_images.is_empty()) || self.sending {
+                if (text.is_empty()
+                    && self.pending_images.is_empty()
+                    && self.pending_files.is_empty())
+                    || self.sending
+                {
                     return Task::none();
                 }
                 self.sending = true;
                 self.composer = text_editor::Content::new();
                 self.in_flight_images = std::mem::take(&mut self.pending_images);
+                self.in_flight_files = std::mem::take(&mut self.pending_files);
                 self.in_flight_reply = self.replying.take();
                 let reply_to = self.in_flight_reply.clone();
                 self.mention = None;
@@ -6218,6 +6296,7 @@ impl App {
                     images,
                     reply_to,
                     mentions,
+                    files: self.in_flight_files.clone(),
                 });
                 // U nového chatu: když vlákno neexistuje, založit ho a poslat znovu.
                 let draft_peer = self.draft_people.get(&id).map(|p| p.mri.clone());
@@ -6261,6 +6340,7 @@ impl App {
                 self.sending = false;
                 self.in_flight_mentions.clear();
                 self.in_flight_images.clear();
+                self.in_flight_files.clear();
                 self.in_flight_reply = None;
                 if id != requested {
                     // nový chat dostal od serveru jiné id než odhadnuté
@@ -6295,6 +6375,7 @@ impl App {
             Msg::Sent(requested, text, Err(e)) => {
                 self.sending = false;
                 let images = std::mem::take(&mut self.in_flight_images);
+                let files = std::mem::take(&mut self.in_flight_files);
                 let reply = self.in_flight_reply.take();
                 let mentions = std::mem::take(&mut self.in_flight_mentions);
                 if self.selected.as_ref() != Some(&requested) {
@@ -6306,6 +6387,9 @@ impl App {
                     let mut back = images;
                     back.append(&mut d.images);
                     d.images = back;
+                    let mut back = files;
+                    back.append(&mut d.files);
+                    d.files = back;
                     if d.reply.is_none() {
                         d.reply = reply;
                     }
@@ -6316,6 +6400,9 @@ impl App {
                 let mut back = images;
                 back.append(&mut self.pending_images);
                 self.pending_images = back;
+                let mut back = files;
+                back.append(&mut self.pending_files);
+                self.pending_files = back;
                 if self.replying.is_none() {
                     self.replying = reply;
                 }
@@ -8588,7 +8675,59 @@ impl App {
         }
 
         let can_send = !self.sending
-            && (!self.composer.text().trim().is_empty() || !self.pending_images.is_empty());
+            && (!self.composer.text().trim().is_empty()
+                || !self.pending_images.is_empty()
+                || !self.pending_files.is_empty());
+        // během odesílání ukázat odesílané soubory (z psacího pole už jsou vyjmuté)
+        let shown_files = if self.sending && !self.in_flight_files.is_empty() {
+            &self.in_flight_files
+        } else {
+            &self.pending_files
+        };
+        let file_chips: Element<'a, Msg> = if shown_files.is_empty() {
+            space().into()
+        } else {
+            let chips = shown_files.iter().enumerate().map(|(i, f)| {
+                let name = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+                container(
+                    row![
+                        text(format!("📄 {}", truncate_chars(&name, 40))).size(12),
+                        text(file_size(size)).size(11).style(muted),
+                        button(text("✕").size(11).center())
+                            .width(20)
+                            .height(20)
+                            .padding(0)
+                            .style(style::remove_chip)
+                            .on_press_maybe((!self.sending).then_some(Msg::RemovePendingFile(i))),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding([4, 10])
+                .style(style::day_pill)
+                .into()
+            });
+            container(
+                row![
+                    iced::widget::Row::with_children(chips).spacing(6).wrap(),
+                    text(if self.sending {
+                        "Nahrávám a odesílám…"
+                    } else {
+                        ""
+                    })
+                    .size(12)
+                    .style(muted),
+                ]
+                .spacing(12)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding([4, 4])
+            .into()
+        };
         let attachments: Element<'a, Msg> = if self.pending_images.is_empty() {
             space().into()
         } else {
@@ -8727,6 +8866,7 @@ impl App {
                 shortcode_list,
                 banner,
                 attachments,
+                file_chips,
                 row![
                     text_editor(&self.composer)
                         .id(COMPOSER)
@@ -8738,7 +8878,8 @@ impl App {
                         .key_binding({
                             let remove_last =
                                 self.composer.text().trim_end_matches('\n').is_empty()
-                                    && !self.pending_images.is_empty();
+                                    && (!self.pending_images.is_empty()
+                                        || !self.pending_files.is_empty());
                             let keys = ComposerKeys {
                                 mention: !mention_candidates.is_empty(),
                                 shortcode: !shortcode_candidates.is_empty(),
@@ -8761,6 +8902,18 @@ impl App {
                         .max_height(160)
                         .padding([9, 6])
                         .style(style::composer_editor),
+                    iced::widget::tooltip(
+                        button(text("📎").font(style::EMOJI).size(16).center().width(Length::Fill))
+                            .width(34)
+                            .height(38)
+                            .padding(0)
+                            .style(style::ghost)
+                            .on_press_maybe((!self.sending).then_some(Msg::PickFiles)),
+                        container(text("Připojit soubory (nebo je přetáhněte do okna)").size(11))
+                            .padding([3, 8])
+                            .style(style::tooltip),
+                        iced::widget::tooltip::Position::Top,
+                    ),
                     iced::widget::tooltip(
                         button(text("☺").size(18).center().width(Length::Fill))
                             .width(34)
@@ -10411,6 +10564,18 @@ fn file_uri(path: &std::path::Path) -> String {
         }
     }
     s
+}
+
+/// Velikost souboru česky: „532 B“, „14 kB“, „3,2 MB“.
+fn file_size(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{} kB", b / 1024),
+        b if b < 1024 * 1024 * 1024 => {
+            format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)).replace('.', ",")
+        }
+        b => format!("{:.1} GB", b as f64 / (1024.0 * 1024.0 * 1024.0)).replace('.', ","),
+    }
 }
 
 /// Malé tlačítko „⤓ Stáhnout“ (u přílohy a pod obrázkem).

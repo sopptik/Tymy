@@ -10,6 +10,7 @@ mod emoji;
 mod idle;
 mod mention;
 mod notify;
+mod picker;
 mod shortcode;
 mod state;
 mod style;

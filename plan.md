@@ -324,7 +324,11 @@ samostatného commitu“)
    u 1:1 podle id chatu, u skupin podle členů vlákna (ověřeno), pak `fetchShortProfile`;
    i u chatů, které přibudou za běhu. Lidé z jiných organizací profil nevrátí, pro ně
    zůstává záloha z historie zpráv.
-4. **Odesílání souborů:** pracovní účet = OneDrive „Microsoft Teams Chat Files“ + `properties.files`
+4. 🟡 **Odesílání souborů** (2026-12-07, uživatel vybral jako další krok): pracovní účet →
+   nahrání do OneDrive (lokalizovaná složka „Soubory z chatu aplikace Microsoft Teams“),
+   sdílení jen členům chatu, zpráva s `properties.files`; 📎 se systémovým dialogem
+   (xdg-desktop-portal) a přetažení do okna. Ověřit naživo (uživatel).
+   Původně: pracovní účet = OneDrive „Microsoft Teams Chat Files“ + `properties.files`
    (OneDrive povolen jen na tohle, 2026-11-09); osobní = AMS upload. Výběr souboru a
    drag & drop do okna, průběh nahrávání. Potřeba HAR s odesláním souboru (chat i kanál).
 5. **Osobní účty:** ověřit autoritu, client id, scope, authz a chat host.

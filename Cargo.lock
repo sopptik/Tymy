@@ -5973,6 +5973,7 @@ dependencies = [
  "chrono",
  "directories",
  "emojis",
+ "futures-util",
  "iced",
  "ksni",
  "notify-rust",

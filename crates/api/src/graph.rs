@@ -105,8 +105,12 @@ pub fn created_id(v: &Value) -> Result<String> {
 
 /// Cesta k události (id je base64 s `/`, `+`, `=` → zakódovat).
 pub fn event_path(id: &str, suffix: &str) -> String {
-    let enc: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-    format!("/v1.0/me/events/{enc}{suffix}")
+    format!("/v1.0/me/events/{}{suffix}", encode_id(id))
+}
+
+/// Id objektu Graph jako segment cesty (id obsahují `/`, `+`, `=`, `!`).
+pub(crate) fn encode_id(id: &str) -> String {
+    url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
 }
 
 #[cfg(test)]

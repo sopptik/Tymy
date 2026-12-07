@@ -311,6 +311,27 @@ přímo v HTML obsahu zprávy:
   "filename": "MicrosoftTeams-image.png", …}` ✅.
 - Ladění: `tymy-cli media <url> -o soubor`.
 
+### Odeslání souboru (pracovní účet) 🟡 implementováno, ověřit naživo
+Bez HAR, podle přijatých zpráv se soubory z OneDrive (vlastní historie, 2026-12-07) a Graph:
+- Složka chatových souborů je lokalizovaná: v české OneDrive **„Soubory z chatu aplikace
+  Microsoft Teams“** (29 souborů v historii), anglicky „Microsoft Teams Chat Files“. Hledá se
+  mezi známými názvy ve `GET /v1.0/me/drive/root/children`, jinak se založí anglická.
+- Nahrání: do 4 MiB `PUT /v1.0/me/drive/items/{složka}:/{název}:/content
+  ?@microsoft.graph.conflictBehavior=rename`, větší `createUploadSession` a části po 10 MiB
+  (`Content-Range`, bez tokenu, jen na `*.sharepoint.com`).
+- Sdílení: `POST /v1.0/me/drive/items/{id}/createLink` `{type: view, scope: users,
+  recipients: [{objectId}]}` pro členy vlákna (`8:orgid:<oid>` kromě mě). Členové z jiné
+  organizace: NEOVĚŘENO (object id cizího tenantu může Graph odmítnout).
+- Zpráva: `properties.files` = JSON řetězec s polem. Z přijatých zpráv: `id == itemid`
+  (`sharepointIds.listItemUniqueId`), `objectUrl == fileInfo.fileUrl` (`webUrl`), `baseUrl ==
+  fileInfo.siteUrl` (adresa OneDrive s `/` na konci), `fileInfo.shareUrl` = sdílecí odkaz
+  (`https://<tenant>-my.sharepoint.com/:b:/g/…`, písmeno podle typu), `state: active`,
+  `fileChicletState: {serviceName: teams, state: active}`, `@type:
+  http://schema.skype.com/File`, `version: 2`. `permissionScope` bývá `organization`,
+  `anonymous`, `Anyone` i prázdné; posíláme `users`.
+- Kód: `crates/api/src/upload.rs`, `TeamsBackend::upload_chat_file`; v okně 📎 (dialog přes
+  xdg-desktop-portal `FileChooser.OpenFile`) nebo přetažení souborů do okna.
+
 ### Stažení přílohy (soubor na SharePointu) ✅ implementováno, ověřit naživo
 - Příloha v `properties.files` odkazuje na SharePoint / OneDrive odesílatele (`shareUrl`,
   `objectUrl`). Bez prohlížeče ji stáhneme přes Graph: `GET /v1.0/shares/u!{base64url(URL)

@@ -410,6 +410,8 @@ pub struct Outgoing {
     pub reply_to: Option<ReplyRef>,
     /// Lidé zmínění v textu jako „@Jméno“ (viz [`crate::text::compose_html`]).
     pub mentions: Vec<MentionRef>,
+    /// Soubory z disku jako přílohy (nahrají se do OneDrive a nasdílí členům chatu).
+    pub files: Vec<std::path::PathBuf>,
 }
 
 /// Zmínka osoby v odesílané zprávě; v textu psacího pole je jako „@Jméno“.
