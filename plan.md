@@ -257,7 +257,9 @@ samostatného commitu“)
    vznikne první zprávou (`POST /v1/threads` s `topic`). Ověřeno uživatelem 2026-11-05.
 
 ### Fáze 1b: potřebuje odchyt provozu (HAR z web klienta)
-1. **Trouter (WebSocket):** okamžité doručování zpráv, „píše…“, přítomnost. Nahradí 5s obnovu.
+1. ✅ **Trouter (WebSocket):** okamžité doručování zpráv, „píše…“, přítomnost. Nahradí 5s obnovu.
+   Ověřeno uživatelem 2026-12-07: „trouter funguje správně resp pop up vyskakuje ve stejnou
+   chvíli a v tymy je zpráva vidět“ (notifikace oficiálního Teams i zpráva v Tymy současně).
    ⏸ Odloženo 2026-11-04 do pořízení HAR. 🔬 **HAR 2026-11-11 obsahuje celý protokol**
    (`docs/protocol/README.md` § 4): WebSocket `go-eu.trouter…/v4/c`, přihlášení tokenem
    `ic3.teams.office.com`, rámce socket.io 0.9, registrace adresy v registraru, odběr
@@ -297,7 +299,7 @@ samostatného commitu“)
      posílá vlastní „píše…“ (`Control/Typing`, nejvýš jednou za 4 s). Stav „Na schůzce“
      podle kalendáře se neřeší v klientu: služba přítomnosti ho odvozuje z kalendáře sama.
      Odeslání „píše…“ neověřeno (uvidí ho jen protistrana).
-   - 🟡 **Krok 3, okamžité zprávy (2026-11-11, „pokračuj dalším krokem, okamžité zprávy
+   - ✅ **Krok 3, okamžité zprávy (2026-11-11, „pokračuj dalším krokem, okamžité zprávy
      přes trouter“):** registrace adresy trouteru v registraru (skypetoken, obnova po
      45 min; server ji přijal, `202`). Oznámení o nové nebo změněné zprávě spustí hned
      obnovu seznamu chatů (a otevřeného vlákna), takže zprávy, nepřečtené i notifikace
@@ -306,7 +308,7 @@ samostatného commitu“)
      pojistka (dřív 5 s); při výpadku kanálu se vrací 5s obnova. Registrace a řidší
      dotazování ověřeny naživo; **skutečné doručení zprávy a „píše…“ zatím ne** (během
      testu nikdo nenapsal) → ověří uživatel.
-   - 🟡 **Zprávy přímo z trouteru (2026-11-20, „zprávy v tymy chodí pomaleji než wpa“,
+   - ✅ **Zprávy přímo z trouteru (2026-11-20, „zprávy v tymy chodí pomaleji než wpa“,
      „chtěl jsi využívat trouter“):** oznámení nese celou zprávu, ale okno ho bralo jen
      jako podnět k dotazu: seznam chatů (každých 5 min i několik stránek) a teprve pak
      vlákno, tedy dva dotazy za sebou. Navíc se oznámení během běžícího dotazu zahodilo
