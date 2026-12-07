@@ -1038,10 +1038,47 @@ impl Msg {
 
 /// Profilová fotka osoby (místo iniciál v avataru).
 enum PhotoState {
-    Loading,
-    Ready(image::Handle),
-    /// Bez fotky (nebo nedostupná); v této relaci se znovu nezkouší.
-    Missing,
+    /// Stahuje se; mezitím se ukazuje dosavadní fotka (je-li).
+    Loading { stale: Option<image::Handle> },
+    /// Známý stav k času `checked` (unix s); `None` = bez fotky (iniciály).
+    Known {
+        handle: Option<image::Handle>,
+        checked: i64,
+    },
+}
+
+/// Po jaké době se fotka znovu ověří u serveru (sekundy).
+const PHOTO_MAX_AGE: i64 = 7 * 24 * 3600;
+/// Po chybě stažení zkusit znovu za hodinu (ne až za týden).
+const PHOTO_RETRY_AFTER_ERROR: i64 = 3600;
+/// Značka záznamu fotky v cache: `TYF1` + čas uložení (i64 LE) + bajty (prázdné = bez fotky).
+const PHOTO_CACHE_MAGIC: &[u8; 4] = b"TYF1";
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// Záznam fotky do cache (i „bez fotky“, ať se na ni server neptá při každém startu).
+fn encode_photo_cache(saved: i64, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + bytes.len());
+    out.extend_from_slice(PHOTO_CACHE_MAGIC);
+    out.extend_from_slice(&saved.to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// Čas uložení a bajty fotky z cache. Starý záznam bez značky (jen obrázek) = neznámé stáří.
+fn decode_photo_cache(raw: &[u8]) -> (i64, &[u8]) {
+    match raw.strip_prefix(PHOTO_CACHE_MAGIC.as_slice()) {
+        Some(rest) if rest.len() >= 8 => {
+            let saved = i64::from_le_bytes(rest[..8].try_into().expect("8 bajtů"));
+            (saved, &rest[8..])
+        }
+        _ => (0, raw),
+    }
 }
 
 /// Kolik fotek se stahuje najednou.
@@ -2790,12 +2827,17 @@ impl App {
         self.index_queue.retain(|c| c != &id);
     }
 
-    /// Krátké oznámení nad vláknem.
     /// Fotka osoby pro avatar; když ji ještě nemáme, poznamená si ji ke stažení.
+    /// Fotka starší než týden se ukáže a zároveň zařadí k novému stažení.
     fn photo(&self, mri: &UserId) -> Option<image::Handle> {
         match self.photos.get(mri) {
-            Some(PhotoState::Ready(h)) => Some(h.clone()),
-            Some(_) => None,
+            Some(PhotoState::Known { handle, checked }) => {
+                if unix_now() - checked > PHOTO_MAX_AGE {
+                    self.wanted_photos.borrow_mut().insert(mri.clone());
+                }
+                handle.clone()
+            }
+            Some(PhotoState::Loading { stale }) => stale.clone(),
             None => {
                 if mri.as_str().starts_with("8:orgid:") {
                     self.wanted_photos.borrow_mut().insert(mri.clone());
@@ -2823,25 +2865,54 @@ impl App {
             return Task::none();
         };
         let store = self.store();
+        let now = unix_now();
         let mut tasks = vec![];
         for mri in wanted {
-            if self.photos.contains_key(&mri) {
-                continue;
-            }
-            if let Some((store, account)) = &store
-                && let Ok(Some(bytes)) = store.load_media(account, &photo_cache_key(&mri))
-            {
-                self.photos
-                    .insert(mri, PhotoState::Ready(image::Handle::from_bytes(bytes)));
-                continue;
-            }
+            let stale = match self.photos.get(&mri) {
+                Some(PhotoState::Loading { .. }) => continue,
+                Some(PhotoState::Known { handle, checked }) => {
+                    if now - checked <= PHOTO_MAX_AGE {
+                        continue;
+                    }
+                    handle.clone()
+                }
+                None => {
+                    let cached = store.as_ref().and_then(|(store, account)| {
+                        store
+                            .load_media(account, &photo_cache_key(&mri))
+                            .ok()
+                            .flatten()
+                    });
+                    match cached {
+                        Some(raw) => {
+                            let (saved, bytes) = decode_photo_cache(&raw);
+                            let handle = (!bytes.is_empty())
+                                .then(|| image::Handle::from_bytes(bytes.to_vec()));
+                            // čerstvá z cache, nebo ji aspoň ukázat, než dorazí nová
+                            self.photos.insert(
+                                mri.clone(),
+                                PhotoState::Known {
+                                    handle: handle.clone(),
+                                    checked: saved,
+                                },
+                            );
+                            if now - saved <= PHOTO_MAX_AGE {
+                                continue;
+                            }
+                            handle
+                        }
+                        None => None,
+                    }
+                }
+            };
             if self.photos_in_flight >= PHOTOS_IN_FLIGHT {
                 // zbytek při dalším tiku
                 self.wanted_photos.borrow_mut().insert(mri);
                 continue;
             }
             self.photos_in_flight += 1;
-            self.photos.insert(mri.clone(), PhotoState::Loading);
+            self.photos
+                .insert(mri.clone(), PhotoState::Loading { stale });
             let backend = backend.clone();
             tasks.push(Task::perform(
                 {
@@ -2871,6 +2942,7 @@ impl App {
         })
     }
 
+    /// Krátké oznámení nad vláknem.
     fn show_toast(&mut self, toast: &str) -> Task<Msg> {
         self.show_toast_for(toast, TOAST_DURATION)
     }
@@ -5231,20 +5303,36 @@ impl App {
             Msg::PhotoTick => self.fetch_photos(),
             Msg::PhotoLoaded(mri, r) => {
                 self.photos_in_flight = self.photos_in_flight.saturating_sub(1);
+                let now = unix_now();
+                let stale = match self.photos.remove(&mri) {
+                    Some(PhotoState::Loading { stale }) => stale,
+                    _ => None,
+                };
                 let state = match r {
-                    Ok(Some(bytes)) => {
+                    Ok(found) => {
+                        let bytes = found.as_deref().map(Vec::as_slice).unwrap_or_default();
                         if let Some((store, account)) = self.store()
-                            && let Err(e) =
-                                store.save_media(&account, &photo_cache_key(&mri), &bytes)
+                            && let Err(e) = store.save_media(
+                                &account,
+                                &photo_cache_key(&mri),
+                                &encode_photo_cache(now, bytes),
+                            )
                         {
                             tracing::warn!(error = %e, "uložení fotky do cache");
                         }
-                        PhotoState::Ready(image::Handle::from_bytes(bytes.as_ref().clone()))
+                        PhotoState::Known {
+                            handle: (!bytes.is_empty())
+                                .then(|| image::Handle::from_bytes(bytes.to_vec())),
+                            checked: now,
+                        }
                     }
-                    Ok(None) => PhotoState::Missing,
                     Err(e) => {
+                        // nechat dosavadní fotku a zkusit znovu později
                         tracing::debug!(%mri, error = %e.text, "fotku nelze stáhnout");
-                        PhotoState::Missing
+                        PhotoState::Known {
+                            handle: stale,
+                            checked: now - PHOTO_MAX_AGE + PHOTO_RETRY_AFTER_ERROR,
+                        }
                     }
                 };
                 self.photos.insert(mri, state);
@@ -11558,6 +11646,22 @@ async fn sign_out(id: AccountId) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_cache_roundtrip() {
+        let raw = encode_photo_cache(1_700_000_000, &[0xFF, 0xD8, 1]);
+        assert_eq!(
+            decode_photo_cache(&raw),
+            (1_700_000_000, &[0xFF, 0xD8, 1][..])
+        );
+        // „bez fotky“
+        assert_eq!(
+            decode_photo_cache(&encode_photo_cache(5, &[])),
+            (5, &[][..])
+        );
+        // starý záznam (jen JPEG) = neznámé stáří → ověřit znovu
+        assert_eq!(decode_photo_cache(&[0xFF, 0xD8]), (0, &[0xFF, 0xD8][..]));
+    }
 
     #[test]
     fn mention_opens_chat_with_person() {

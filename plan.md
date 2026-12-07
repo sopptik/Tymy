@@ -326,6 +326,7 @@ samostatného commitu“)
    zůstává záloha z historie zpráv.
 - ✅ **Profilové fotky místo iniciál** (2026-12-07, uživatel: „šlo by dodělat fotky místo
   iniciálů?“): Graph `users/{oid}/photos/96x96`, cache médií, bez fotky iniciály.
+  Obnova 1× týdně (2026-12-07, uživatel: „udělej 1xtýdně synchronizaci“).
 4. 🟡 **Odesílání souborů** (2026-12-07, uživatel vybral jako další krok): pracovní účet →
    nahrání do OneDrive (lokalizovaná složka „Soubory z chatu aplikace Microsoft Teams“),
    sdílení jen členům chatu, zpráva s `properties.files`; 📎 se systémovým dialogem

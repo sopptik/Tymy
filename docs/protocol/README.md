@@ -317,6 +317,9 @@ přímo v HTML obsahu zprávy:
   403/400 (cizí tenant) = bez fotky. Ověřeno CLI `tymy-cli photo`: JPEG ~3 kB.
 - V okně: fotky se chtějí při vykreslení, stahují se nejvýš po 6 (tik 500 ms) a ukládají do
   šifrované cache médií (`photo:<mri>`); bez fotky zůstanou iniciály.
+- Obnova 1× týdně: záznam v cache = `TYF1` + čas uložení + bajty (prázdné = bez fotky, ať se
+  server neptá při každém startu). Starší než 7 dní se ukáže a na pozadí stáhne znovu; po
+  chybě sítě zůstane dosavadní a zkusí se za hodinu.
 
 ### Odeslání souboru (pracovní účet) 🟡 implementováno, ověřit naživo
 Bez HAR, podle přijatých zpráv se soubory z OneDrive (vlastní historie, 2026-12-07) a Graph:
