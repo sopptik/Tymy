@@ -324,6 +324,8 @@ samostatného commitu“)
    u 1:1 podle id chatu, u skupin podle členů vlákna (ověřeno), pak `fetchShortProfile`;
    i u chatů, které přibudou za běhu. Lidé z jiných organizací profil nevrátí, pro ně
    zůstává záloha z historie zpráv.
+- ✅ **Profilové fotky místo iniciál** (2026-12-07, uživatel: „šlo by dodělat fotky místo
+  iniciálů?“): Graph `users/{oid}/photos/96x96`, cache médií, bez fotky iniciály.
 4. 🟡 **Odesílání souborů** (2026-12-07, uživatel vybral jako další krok): pracovní účet →
    nahrání do OneDrive (lokalizovaná složka „Soubory z chatu aplikace Microsoft Teams“),
    sdílení jen členům chatu, zpráva s `properties.files`; 📎 se systémovým dialogem

@@ -224,6 +224,11 @@ pub trait ChatBackend: Send + Sync {
         Ok(bytes.len() as u64)
     }
 
+    /// Profilová fotka osoby (JPEG/PNG); `None`, když žádnou nemá nebo není dostupná.
+    async fn user_photo(&self, _user: &crate::UserId) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     /// Historie hovorů (nejnovější první).
     async fn call_history(&self) -> Result<Vec<crate::call_log::CallRecord>> {
         Ok(vec![])

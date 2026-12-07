@@ -133,6 +133,8 @@ enum Command {
         #[arg(long)]
         tenant: Option<String>,
     },
+    /// Ladění: stáhne profilovou fotku (bez MRI vlastní) a vypíše jen velikost a typ.
+    Photo { mri: Option<String> },
     /// Ladění: získá access token pro rozsah a vypíše jen jeho nároky (aud, scp, appid).
     Token {
         /// Rozsah, např. `https://outlook.office.com/.default`.
@@ -448,6 +450,25 @@ async fn main() -> Result<()> {
                 println!("tid:   {}", c.tid.as_deref().unwrap_or("-"));
                 println!("scp:   {}", c.scp.as_deref().unwrap_or("-"));
                 println!("vyprší: {}", t.tokens.expires_at);
+            }
+            Ok(())
+        }
+        Command::Photo { mri } => {
+            let backend = backend(&config, cli.account.as_deref()).await?;
+            let mri = match mri {
+                Some(m) => m,
+                None => format!("8:orgid:{}", backend.profile().await?.account_id),
+            };
+            match backend.user_photo(&tymy_core::UserId(mri)).await? {
+                Some(b) => {
+                    let kind = match b.as_slice() {
+                        [0xFF, 0xD8, ..] => "jpeg",
+                        [0x89, b'P', ..] => "png",
+                        _ => "?",
+                    };
+                    println!("fotka: {} B, {kind}", b.len());
+                }
+                None => println!("bez fotky"),
             }
             Ok(())
         }

@@ -56,6 +56,39 @@ async fn request_at(
     json(resp).await
 }
 
+/// Binární GET na Graph (např. fotka); `None` při 404 (objekt neexistuje / bez fotky).
+pub async fn get_bytes(http: &Http, token: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    get_bytes_at(http, GRAPH_BASE, token, path).await
+}
+
+async fn get_bytes_at(http: &Http, base: &str, token: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    if !path.starts_with("/v1.0/") {
+        return Err(Error::Other(format!(
+            "cesta Graph musí začínat /v1.0/: {path}"
+        )));
+    }
+    let resp = http
+        .client
+        .get(format!("{base}{path}"))
+        .bearer_auth(token)
+        .send_logged()
+        .await
+        .map_err(net_err)?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let resp = check(resp).await?;
+    Ok(Some(resp.bytes().await.map_err(net_err)?.to_vec()))
+}
+
+/// Cesta k profilové fotce uživatele (`oid`) ve velikosti `size`×`size`, nebo k největší.
+pub fn photo_path(oid: &str, size: Option<u32>) -> String {
+    match size {
+        Some(s) => format!("/v1.0/users/{}/photos/{s}x{s}/$value", encode_id(oid)),
+        None => format!("/v1.0/users/{}/photo/$value", encode_id(oid)),
+    }
+}
+
 /// Tělo nové události pro `POST /v1.0/me/events`. Časy posíláme v UTC.
 pub fn event_body(m: &NewMeeting) -> Value {
     let time = |t: DateTime<Utc>| json!({ "dateTime": t.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" });

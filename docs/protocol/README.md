@@ -311,6 +311,13 @@ přímo v HTML obsahu zprávy:
   "filename": "MicrosoftTeams-image.png", …}` ✅.
 - Ladění: `tymy-cli media <url> -o soubor`.
 
+### Profilové fotky ✅ (2026-12-07)
+- `GET /v1.0/users/{oid}/photos/96x96/$value` (Graph, token Graph), oid z MRI `8:orgid:<oid>`.
+  404 = bez fotky (pak ještě `/photo/$value` – menší originál nemá velikost 96×96).
+  403/400 (cizí tenant) = bez fotky. Ověřeno CLI `tymy-cli photo`: JPEG ~3 kB.
+- V okně: fotky se chtějí při vykreslení, stahují se nejvýš po 6 (tik 500 ms) a ukládají do
+  šifrované cache médií (`photo:<mri>`); bez fotky zůstanou iniciály.
+
 ### Odeslání souboru (pracovní účet) 🟡 implementováno, ověřit naživo
 Bez HAR, podle přijatých zpráv se soubory z OneDrive (vlastní historie, 2026-12-07) a Graph:
 - Složka chatových souborů je lokalizovaná: v české OneDrive **„Soubory z chatu aplikace

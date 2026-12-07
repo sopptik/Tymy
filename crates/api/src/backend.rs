@@ -1860,6 +1860,39 @@ impl ChatBackend for TeamsBackend {
         ))
     }
 
+    async fn user_photo(&self, user: &tymy_core::UserId) -> Result<Option<Vec<u8>>> {
+        // jen účty Microsoft 365 (object id); Graph vrátí fotku i lidem z vlastního tenantu
+        let Some(oid) = user.as_str().strip_prefix("8:orgid:") else {
+            return Ok(None);
+        };
+        // 96×96 stačí na největší avatar; menší originál tuhle velikost nemá → největší
+        for size in [Some(96), None] {
+            let path = crate::graph::photo_path(oid, size);
+            let mut result = None;
+            for attempt in 0..2 {
+                let token = self.graph_access_token().await?;
+                match crate::graph::get_bytes(&self.http, &token, &path).await {
+                    Err(Error::Auth(msg)) if attempt == 0 => {
+                        tracing::info!(%msg, "Graph odmítl token u fotky, obnovuji");
+                        *self.graph_token.lock().await = None;
+                    }
+                    // cizí tenant / bez oprávnění: bez fotky
+                    Err(Error::Http { status: 403, .. }) | Err(Error::Http { status: 400, .. }) => {
+                        return Ok(None);
+                    }
+                    r => {
+                        result = Some(r?);
+                        break;
+                    }
+                }
+            }
+            if let Some(Some(bytes)) = result {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    }
+
     async fn call_history(&self) -> Result<Vec<tymy_core::call_log::CallRecord>> {
         let v = self
             .raw_get("/v1/users/ME/conversations/48%3Acalllogs/messages?view=msnp24Equivalent&pageSize=200")

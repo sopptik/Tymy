@@ -617,6 +617,9 @@ pub enum Msg {
     Left(ConversationId, Result<(), Failure>),
     /// Otevřít/zavřít výběr emoji, přepnout jeho záložku, vložit emoji do psacího pole.
     ToggleEmoji,
+    /// Dotáhnout fotky, které chtělo vykreslování.
+    PhotoTick,
+    PhotoLoaded(UserId, Result<Option<Arc<Vec<u8>>>, Failure>),
     /// Vybrat soubory k odeslání systémovým dialogem.
     PickFiles,
     /// Soubory vybrané v dialogu nebo přetažené do okna.
@@ -703,6 +706,8 @@ impl Msg {
             Msg::ClearSearch => debug!("update: ClearSearch"),
             Msg::ToggleEmoji => debug!("update: ToggleEmoji"),
             Msg::PickFiles => debug!("update: PickFiles"),
+            Msg::PhotoTick => {}
+            Msg::PhotoLoaded(mri, r) => debug!(%mri, ok = r.is_ok(), "update: PhotoLoaded"),
             Msg::AddFiles(f) => debug!(n = f.len(), "update: AddFiles"),
             Msg::FilesPickFailed(e) => debug!(%e, "update: FilesPickFailed"),
             Msg::RemovePendingFile(i) => debug!(i, "update: RemovePendingFile"),
@@ -1029,6 +1034,24 @@ impl Msg {
             }
         }
     }
+}
+
+/// Profilová fotka osoby (místo iniciál v avataru).
+enum PhotoState {
+    Loading,
+    Ready(image::Handle),
+    /// Bez fotky (nebo nedostupná); v této relaci se znovu nezkouší.
+    Missing,
+}
+
+/// Kolik fotek se stahuje najednou.
+const PHOTOS_IN_FLIGHT: usize = 6;
+/// Jak často se vyřizují požadavky na fotky z vykreslování.
+const PHOTO_TICK: Duration = Duration::from_millis(500);
+
+/// Klíč fotky v šifrované cache médií.
+fn photo_cache_key(mri: &UserId) -> String {
+    format!("photo:{}", mri.as_str())
 }
 
 /// Stav staženého obrázku ze zprávy.
@@ -1394,6 +1417,11 @@ pub struct App {
     originals: HashMap<String, std::path::PathBuf>,
     /// Právě stahované přílohy a obrázky (URL).
     downloading: HashSet<String>,
+    /// Profilové fotky podle MRI.
+    photos: HashMap<UserId, PhotoState>,
+    /// Fotky, které vykreslování chtělo a ještě nemá (vyřídí [`Msg::PhotoTick`]).
+    wanted_photos: std::cell::RefCell<HashSet<UserId>>,
+    photos_in_flight: usize,
     /// Naposledy stažený soubor: hláška s tlačítky zůstává, dokud ji uživatel nezavře.
     saved: Option<std::path::PathBuf>,
     /// Kalendáře a připomínky (všechny účty).
@@ -1544,6 +1572,9 @@ impl App {
             event_busy: false,
             originals: HashMap::new(),
             downloading: HashSet::new(),
+            photos: HashMap::new(),
+            wanted_photos: Default::default(),
+            photos_in_flight: 0,
             saved: None,
             calendar: CalendarState::load(),
         }
@@ -1725,6 +1756,7 @@ impl App {
             Phase::Ready(_) => Subscription::batch(always.into_iter().chain([
                 iced::time::every(REFRESH).map(|_| Msg::Tick),
                 iced::time::every(CALENDAR_TICK).map(|_| Msg::CalendarTick),
+                iced::time::every(PHOTO_TICK).map(|_| Msg::PhotoTick),
                 if self.call.as_ref().is_some_and(|c| c.since.is_some()) {
                     iced::time::every(Duration::from_secs(1)).map(|_| Msg::CallTick)
                 } else {
@@ -2759,6 +2791,75 @@ impl App {
     }
 
     /// Krátké oznámení nad vláknem.
+    /// Fotka osoby pro avatar; když ji ještě nemáme, poznamená si ji ke stažení.
+    fn photo(&self, mri: &UserId) -> Option<image::Handle> {
+        match self.photos.get(mri) {
+            Some(PhotoState::Ready(h)) => Some(h.clone()),
+            Some(_) => None,
+            None => {
+                if mri.as_str().starts_with("8:orgid:") {
+                    self.wanted_photos.borrow_mut().insert(mri.clone());
+                }
+                None
+            }
+        }
+    }
+
+    /// Fotka protějšku chatu 1:1.
+    fn peer_photo(&self, c: &Conversation) -> Option<image::Handle> {
+        let me = self.session().map(|s| my_mri(&s.profile))?;
+        let oid = me.as_str().strip_prefix("8:orgid:")?;
+        self.photo(&one_on_one_peer(&c.id, oid)?)
+    }
+
+    /// Vyřídí fotky, které chtělo vykreslování: z cache hned, jinak stáhnout (nejvýš
+    /// [`PHOTOS_IN_FLIGHT`] najednou, zbytek příště).
+    fn fetch_photos(&mut self) -> Task<Msg> {
+        let wanted: Vec<UserId> = self.wanted_photos.borrow_mut().drain().collect();
+        if wanted.is_empty() {
+            return Task::none();
+        }
+        let Some(backend) = self.session().map(|s| s.backend.clone()) else {
+            return Task::none();
+        };
+        let store = self.store();
+        let mut tasks = vec![];
+        for mri in wanted {
+            if self.photos.contains_key(&mri) {
+                continue;
+            }
+            if let Some((store, account)) = &store
+                && let Ok(Some(bytes)) = store.load_media(account, &photo_cache_key(&mri))
+            {
+                self.photos
+                    .insert(mri, PhotoState::Ready(image::Handle::from_bytes(bytes)));
+                continue;
+            }
+            if self.photos_in_flight >= PHOTOS_IN_FLIGHT {
+                // zbytek při dalším tiku
+                self.wanted_photos.borrow_mut().insert(mri);
+                continue;
+            }
+            self.photos_in_flight += 1;
+            self.photos.insert(mri.clone(), PhotoState::Loading);
+            let backend = backend.clone();
+            tasks.push(Task::perform(
+                {
+                    let mri = mri.clone();
+                    async move {
+                        backend
+                            .user_photo(&mri)
+                            .await
+                            .map(|o| o.map(Arc::new))
+                            .map_err(Failure::from)
+                    }
+                },
+                move |r| Msg::PhotoLoaded(mri.clone(), r),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     /// Soubory jde posílat jen z pracovního účtu (OneDrive); jinak hláška.
     fn files_unsupported(&mut self) -> Option<Task<Msg>> {
         let kind = self.session().map(|s| s.profile.kind)?;
@@ -5127,6 +5228,28 @@ impl App {
                 }
                 Task::none()
             }
+            Msg::PhotoTick => self.fetch_photos(),
+            Msg::PhotoLoaded(mri, r) => {
+                self.photos_in_flight = self.photos_in_flight.saturating_sub(1);
+                let state = match r {
+                    Ok(Some(bytes)) => {
+                        if let Some((store, account)) = self.store()
+                            && let Err(e) =
+                                store.save_media(&account, &photo_cache_key(&mri), &bytes)
+                        {
+                            tracing::warn!(error = %e, "uložení fotky do cache");
+                        }
+                        PhotoState::Ready(image::Handle::from_bytes(bytes.as_ref().clone()))
+                    }
+                    Ok(None) => PhotoState::Missing,
+                    Err(e) => {
+                        tracing::debug!(%mri, error = %e.text, "fotku nelze stáhnout");
+                        PhotoState::Missing
+                    }
+                };
+                self.photos.insert(mri, state);
+                Task::none()
+            }
             Msg::PickFiles => {
                 if let Some(t) = self.files_unsupported() {
                     return t;
@@ -6655,7 +6778,7 @@ impl App {
             Some(call) => {
                 let mut top = column![active_call_bar(call, self.call_add.is_some())];
                 if let Some(a) = &self.call_add {
-                    top = top.push(call_add_panel(a, call.id.is_some()));
+                    top = top.push(call_add_panel(a, call.id.is_some(), &|m| self.photo(m)));
                 }
                 if call.shows_video() {
                     top = top.push(video_stage(call));
@@ -7004,7 +7127,12 @@ impl App {
         };
         let who = button(
             row![
-                avatar_with_presence(me, 34.0, self.presence.get(&my_mri(&session.profile))),
+                avatar_with_presence(
+                    me,
+                    self.photo(&my_mri(&session.profile)),
+                    34.0,
+                    self.presence.get(&my_mri(&session.profile))
+                ),
                 column![
                     text(truncate(me, 20)).size(14).font(SEMIBOLD),
                     text(truncate(
@@ -7230,9 +7358,11 @@ impl App {
                 .form_pos
                 .unwrap_or(((pane_w - FORM_WIDTH - 24.0).max(0.0), 56.0));
             let body_h = (self.window_height - y - 90.0).clamp(160.0, 620.0);
-            let card = container(meeting_form_view(f, body_h, self.form_moving))
-                .width(FORM_WIDTH)
-                .style(style::floating_card);
+            let card = container(meeting_form_view(f, body_h, self.form_moving, &|m| {
+                self.photo(m)
+            }))
+            .width(FORM_WIDTH)
+            .style(style::floating_card);
             return stack![
                 week,
                 container(card).padding(iced::Padding {
@@ -7737,7 +7867,7 @@ impl App {
             items.extend(
                 self.people
                     .iter()
-                    .map(|p| person_item(p, self.presence.get(&p.mri))),
+                    .map(|p| person_item(p, self.photo(&p.mri), self.presence.get(&p.mri))),
             );
             if let Some(n) = &self.people_note {
                 items.push(note(n));
@@ -8059,7 +8189,7 @@ impl App {
         .align_y(iced::Alignment::Center);
         button(
             row![
-                avatar_with_presence(&title, 38.0, self.peer_presence(c)),
+                avatar_with_presence(&title, self.peer_photo(c), 38.0, self.peer_presence(c)),
                 column![top, bottom].spacing(3)
             ]
             .spacing(10)
@@ -8079,10 +8209,13 @@ impl App {
         let mut members = Column::new().spacing(2);
         let me = session.profile.display_name.as_deref().unwrap_or("Já");
         members = members.push(
-            row![avatar(me, 28.0), text(format!("{me} (vy)")).size(13),]
-                .spacing(10)
-                .align_y(iced::Alignment::Center)
-                .padding([4, 8]),
+            row![
+                avatar(me, self.photo(&my_mri(&session.profile)), 28.0),
+                text(format!("{me} (vy)")).size(13),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center)
+            .padding([4, 8]),
         );
         match roster {
             None => members = members.push(note("Načítám členy…")),
@@ -8090,7 +8223,12 @@ impl App {
                 for m in list {
                     members = members.push(
                         row![
-                            avatar_with_presence(&m.display_name, 28.0, self.presence.get(&m.mri)),
+                            avatar_with_presence(
+                                &m.display_name,
+                                self.photo(&m.mri),
+                                28.0,
+                                self.presence.get(&m.mri)
+                            ),
                             column![
                                 text(m.display_name.clone()).size(13),
                                 text(truncate(&m.subtitle(), 48)).size(11).style(muted),
@@ -8138,7 +8276,7 @@ impl App {
             results = results.push(
                 button(
                     row![
-                        avatar(&person.display_name, 28.0),
+                        avatar(&person.display_name, self.photo(&person.mri), 28.0),
                         column![
                             text(truncate(&person.display_name, 32))
                                 .size(13)
@@ -8247,7 +8385,7 @@ impl App {
         let chips = iced::widget::Row::with_children(g.members.iter().map(|p| {
             button(
                 row![
-                    avatar(&p.display_name, 20.0),
+                    avatar(&p.display_name, self.photo(&p.mri), 20.0),
                     text(truncate(&p.display_name, 24)).size(12),
                     text("✕").size(11).style(muted),
                 ]
@@ -8277,7 +8415,7 @@ impl App {
             results = results.push(
                 button(
                     row![
-                        avatar(&p.display_name, 30.0),
+                        avatar(&p.display_name, self.photo(&p.mri), 30.0),
                         column![
                             text(truncate(&p.display_name, 32)).size(13).font(SEMIBOLD),
                             text(truncate(&subtitle, 48)).size(11).style(muted),
@@ -8380,7 +8518,12 @@ impl App {
         let header_avatar = if conv.kind == ConversationKind::Channel {
             team_avatar(&self.team_name(conv).unwrap_or_else(|| title.clone()), 38.0)
         } else {
-            avatar_with_presence(&title, 38.0, self.peer_presence(conv))
+            avatar_with_presence(
+                &title,
+                self.peer_photo(conv),
+                38.0,
+                self.peer_presence(conv),
+            )
         };
         let manage: Element<'a, Msg> =
             if conv.kind == ConversationKind::Group && !self.is_draft(&conv.id) {
@@ -8543,7 +8686,7 @@ impl App {
             list = list.push(
                 container(
                     column![
-                        avatar(&title, 64.0),
+                        avatar(&title, self.peer_photo(conv), 64.0),
                         text(title.clone()).size(16).font(SEMIBOLD),
                         text("Zatím žádné zprávy. Napište první zprávu.").style(muted),
                     ]
@@ -8660,6 +8803,7 @@ impl App {
                     colors,
                     bubble_max,
                     presence: m.sender.as_ref().and_then(|u| self.presence.get(u)),
+                    photo: m.sender.as_ref().and_then(|u| self.photo(u)),
                 },
             ));
             prev = Some(m);
@@ -8799,9 +8943,12 @@ impl App {
             let items = mention_candidates.iter().enumerate().map(|(i, p)| {
                 let selected = i == self.mention_index;
                 button(
-                    row![avatar(&p.name, 24.0), text(p.name.clone()).size(13)]
-                        .spacing(8)
-                        .align_y(iced::Alignment::Center),
+                    row![
+                        avatar(&p.name, self.photo(&p.mri), 24.0),
+                        text(p.name.clone()).size(13)
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([4, 8])
@@ -9236,7 +9383,15 @@ fn meeting_from_form(f: &MeetingForm) -> Result<tymy_core::NewMeeting, String> {
 }
 
 /// Formulář nové schůzky (místo detailu události).
-fn meeting_form_view(f: &MeetingForm, body_height: f32, moving: bool) -> Element<'_, Msg> {
+/// Fotka osoby podle MRI (pro volné funkce vykreslování).
+type PhotoOf<'p> = &'p dyn Fn(&UserId) -> Option<image::Handle>;
+
+fn meeting_form_view<'a>(
+    f: &'a MeetingForm,
+    body_height: f32,
+    moving: bool,
+    photo: PhotoOf<'_>,
+) -> Element<'a, Msg> {
     let title = column![
         text("Nová schůzka").size(16).font(BOLD),
         text(if f.attendees.is_empty() {
@@ -9285,7 +9440,7 @@ fn meeting_form_view(f: &MeetingForm, body_height: f32, moving: bool) -> Element
     let chips = iced::widget::Row::with_children(f.attendees.iter().map(|p| {
         button(
             row![
-                avatar(&p.display_name, 20.0),
+                avatar(&p.display_name, photo(&p.mri), 20.0),
                 text(truncate(&p.display_name, 24)).size(12),
                 text("✕").size(11).style(muted),
             ]
@@ -9313,7 +9468,7 @@ fn meeting_form_view(f: &MeetingForm, body_height: f32, moving: bool) -> Element
         results = results.push(
             button(
                 row![
-                    avatar(&p.display_name, 28.0),
+                    avatar(&p.display_name, photo(&p.mri), 28.0),
                     column![
                         text(truncate(&p.display_name, 32)).size(13).font(SEMIBOLD),
                         text(truncate(&p.subtitle(), 48)).size(11).style(muted),
@@ -9636,7 +9791,7 @@ fn account_item<'a>(
     };
     button(
         row![
-            avatar(&name, 28.0),
+            avatar(&name, None, 28.0),
             column![
                 text(truncate(&name, 24)).size(13).font(SEMIBOLD),
                 text(detail).size(11).style(muted),
@@ -9663,7 +9818,16 @@ fn account_item<'a>(
 }
 
 /// Kulatý avatar s iniciálami a barvou odvozenou ze jména.
-fn avatar<'a>(name: &str, size: f32) -> Element<'a, Msg> {
+/// Kulatý avatar: fotka, když ji máme, jinak iniciály na barvě podle jména.
+fn avatar<'a>(name: &str, photo: Option<image::Handle>, size: f32) -> Element<'a, Msg> {
+    if let Some(h) = photo {
+        return image(h)
+            .width(size)
+            .height(size)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(size / 2.0)
+            .into();
+    }
     container(text(style::initials(name)).size(size * 0.38).font(SEMIBOLD))
         .width(size)
         .height(size)
@@ -9676,11 +9840,12 @@ fn avatar<'a>(name: &str, size: f32) -> Element<'a, Msg> {
 /// Avatar s tečkou stavu vpravo dole (bez známého stavu jen avatar).
 fn avatar_with_presence<'a>(
     name: &str,
+    photo: Option<image::Handle>,
     size: f32,
     presence: Option<&Presence>,
 ) -> Element<'a, Msg> {
     let Some(kind) = presence.and_then(|p| style::PresenceDot::of(p.availability)) else {
-        return avatar(name, size);
+        return avatar(name, photo, size);
     };
     let dot = (size * 0.32).round().max(9.0);
     // „nerušit“: bílá čárka uprostřed
@@ -9697,7 +9862,7 @@ fn avatar_with_presence<'a>(
         space().into()
     };
     stack![
-        avatar(name, size),
+        avatar(name, photo, size),
         container(
             container(inner)
                 .width(dot)
@@ -9766,7 +9931,11 @@ fn looks_like_email(q: &str) -> bool {
         .is_some_and(|(user, domain)| !user.is_empty() && domain.contains('.') && !q.contains(' '))
 }
 
-fn person_item<'a>(p: &'a Person, presence: Option<&Presence>) -> Element<'a, Msg> {
+fn person_item<'a>(
+    p: &'a Person,
+    photo: Option<image::Handle>,
+    presence: Option<&Presence>,
+) -> Element<'a, Msg> {
     let mut title = row![text(truncate(&p.display_name, 24)).size(14).font(SEMIBOLD)]
         .spacing(6)
         .align_y(iced::Alignment::Center);
@@ -9776,7 +9945,7 @@ fn person_item<'a>(p: &'a Person, presence: Option<&Presence>) -> Element<'a, Ms
     let subtitle = p.subtitle();
     button(
         row![
-            avatar_with_presence(&p.display_name, 34.0, presence),
+            avatar_with_presence(&p.display_name, photo, 34.0, presence),
             column![title, text(truncate(&subtitle, 34)).size(12).style(muted)].spacing(2),
         ]
         .spacing(10)
@@ -9827,6 +9996,8 @@ struct MessageUi<'a> {
     bubble_max: f32,
     /// Stav odesílatele (tečka u avataru).
     presence: Option<&'a Presence>,
+    /// Fotka odesílatele (místo iniciál).
+    photo: Option<image::Handle>,
 }
 
 /// Prostý text zprávy pro kopírování (bez obrázků; přílohy jako názvy).
@@ -10083,6 +10254,7 @@ fn message_view<'a>(
         let side: Element<'a, Msg> = if header {
             avatar_with_presence(
                 m.sender_name.as_deref().unwrap_or("?"),
+                ui.photo.clone(),
                 MESSAGE_AVATAR,
                 ui.presence,
             )
@@ -10853,7 +11025,7 @@ fn active_call_bar(call: &Call, adding: bool) -> Element<'_, Msg> {
 }
 
 /// Přidávání lidí do hovoru: hledání v adresáři a pozvání kliknutím.
-fn call_add_panel(a: &CallAdd, ready: bool) -> Element<'_, Msg> {
+fn call_add_panel<'a>(a: &'a CallAdd, ready: bool, photo: PhotoOf<'_>) -> Element<'a, Msg> {
     let mut results = Column::new().spacing(2);
     if !ready {
         results = results.push(note("Hovor se ještě spojuje…"));
@@ -10866,7 +11038,7 @@ fn call_add_panel(a: &CallAdd, ready: bool) -> Element<'_, Msg> {
         results = results.push(
             button(
                 row![
-                    avatar(&person.display_name, 28.0),
+                    avatar(&person.display_name, photo(&person.mri), 28.0),
                     column![
                         text(truncate(&person.display_name, 32))
                             .size(13)
