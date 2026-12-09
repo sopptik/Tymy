@@ -420,7 +420,39 @@ pub struct Outgoing {
     pub mentions: Vec<MentionRef>,
     /// Soubory z disku jako přílohy (nahrají se do OneDrive a nasdílí členům chatu).
     pub files: Vec<std::path::PathBuf>,
+    /// Průběh nahrávání souborů (čte okno během odesílání).
+    pub progress: UploadProgress,
 }
+
+/// Průběh nahrávání: kolik bajtů z kolika. Sdílený mezi odesíláním a oknem.
+#[derive(Debug, Clone, Default)]
+pub struct UploadProgress(std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>);
+
+impl UploadProgress {
+    pub fn set_total(&self, total: u64) {
+        self.0[1].store(total, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn set_done(&self, done: u64) {
+        self.0[0].store(done, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Hotová část 0–100 %; `None`, dokud není známá celková velikost.
+    pub fn percent(&self) -> Option<u8> {
+        let done = self.0[0].load(std::sync::atomic::Ordering::Relaxed);
+        let total = self.0[1].load(std::sync::atomic::Ordering::Relaxed);
+        (total > 0).then(|| (done.min(total) * 100 / total) as u8)
+    }
+}
+
+/// Průběh není součástí obsahu zprávy: dvě zprávy se liší jen tím, co se posílá.
+impl PartialEq for UploadProgress {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for UploadProgress {}
 
 /// Zmínka osoby v odesílané zprávě; v textu psacího pole je jako „@Jméno“.
 #[derive(Debug, Clone, PartialEq, Eq)]

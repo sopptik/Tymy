@@ -33,7 +33,7 @@ pub const CHAT_FOLDER_NAMES: &[&str] = &[
 /// Do této velikosti se soubor nahraje jedním `PUT …/content`, větší přes upload session.
 const SIMPLE_MAX: u64 = 4 * 1024 * 1024;
 /// Velikost části při nahrávání přes session (násobek 320 KiB, jak Graph vyžaduje).
-const CHUNK: u64 = 32 * 320 * 1024;
+const CHUNK: u64 = 16 * 320 * 1024;
 /// Na nahrání velké části nestačí výchozí timeout klienta.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -151,6 +151,7 @@ fn upload_target(url: &str) -> Result<Url> {
 
 /// Nahraje soubor `path` jako `name` do složky `folder_id`; vrátí driveItem.
 /// Při shodě jmen OneDrive soubor přejmenuje (`conflictBehavior: rename`).
+/// `progress` dostává počet už nahraných bajtů tohoto souboru (po každé části).
 pub async fn upload(
     http: &Http,
     graph_base: &str,
@@ -158,6 +159,7 @@ pub async fn upload(
     folder_id: &str,
     name: &str,
     path: &Path,
+    progress: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<Value> {
     let io = |e: std::io::Error| Error::Other(format!("čtení {}: {e}", path.display()));
     let size = tokio::fs::metadata(path).await.map_err(io)?.len();
@@ -177,7 +179,9 @@ pub async fn upload(
             .send_logged()
             .await
             .map_err(net_err)?;
-        return read_json(check(resp).await?).await;
+        let item = read_json(check(resp).await?).await?;
+        progress(size);
+        return Ok(item);
     }
     // větší soubor: upload session a části
     let resp = http
@@ -218,6 +222,7 @@ pub async fn upload(
             .map_err(net_err)?;
         let resp = check(resp).await?;
         start = end + 1;
+        progress(start);
         if start >= size {
             // poslední část: odpověď je driveItem
             return read_json(resp).await;
@@ -308,10 +313,20 @@ mod tests {
             .mount(&server)
             .await;
         let p = temp_file("a.txt", 10);
-        let item = upload(&Http::new().unwrap(), &server.uri(), "t", "F1", "a.txt", &p)
-            .await
-            .unwrap();
+        let seen = std::sync::Mutex::new(vec![]);
+        let item = upload(
+            &Http::new().unwrap(),
+            &server.uri(),
+            "t",
+            "F1",
+            "a.txt",
+            &p,
+            &|n| seen.lock().unwrap().push(n),
+        )
+        .await
+        .unwrap();
         assert_eq!(item["id"], "I1");
+        assert_eq!(*seen.lock().unwrap(), vec![10]);
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
@@ -350,6 +365,7 @@ mod tests {
             .mount(&server)
             .await;
         let p = temp_file("big.bin", size);
+        let seen = std::sync::Mutex::new(vec![]);
         let item = upload(
             &Http::new().unwrap(),
             &server.uri(),
@@ -357,10 +373,13 @@ mod tests {
             "F1",
             "big.bin",
             &p,
+            &|n| seen.lock().unwrap().push(n),
         )
         .await
         .unwrap();
         assert_eq!(item["id"], "I2");
+        // průběh po každé části
+        assert_eq!(*seen.lock().unwrap(), vec![CHUNK, size as u64]);
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 }

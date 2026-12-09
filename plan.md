@@ -336,6 +336,8 @@ samostatného commitu“)
    nahrání do OneDrive (lokalizovaná složka „Soubory z chatu aplikace Microsoft Teams“),
    sdílení jen členům chatu, zpráva s `properties.files`; 📎 se systémovým dialogem
    (xdg-desktop-portal) a přetažení do okna. Ověřit naživo (uživatel).
+   Doplněno (2026-12-09, uživatel: „pokračuj bodem 3“): průběh nahrávání v procentech a
+   vložení souborů zkopírovaných ve správci souborů přes Ctrl+V.
    Původně: pracovní účet = OneDrive „Microsoft Teams Chat Files“ + `properties.files`
    (OneDrive povolen jen na tohle, 2026-11-09); osobní = AMS upload. Výběr souboru a
    drag & drop do okna, průběh nahrávání. Potřeba HAR s odesláním souboru (chat i kanál).

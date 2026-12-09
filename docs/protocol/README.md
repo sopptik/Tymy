@@ -351,6 +351,8 @@ Bez HAR, podle přijatých zpráv se soubory z OneDrive (vlastní historie, 2026
   `fileChicletState: {serviceName: teams, state: active}`, `@type:
   http://schema.skype.com/File`, `version: 2`. `permissionScope` bývá `organization`,
   `anonymous`, `Anyone` i prázdné; posíláme `users`.
+- Průběh: části po 5 MiB (16 × 320 KiB), po každé se hlásí nahrané bajty; okno ukazuje
+  „Nahrávám… N %“ za všechny soubory zprávy dohromady.
 - Kód: `crates/api/src/upload.rs`, `TeamsBackend::upload_chat_file`; v okně 📎 (dialog přes
   xdg-desktop-portal `FileChooser.OpenFile`) nebo přetažení souborů do okna.
 

@@ -618,6 +618,8 @@ pub enum Msg {
     /// Otevřít/zavřít výběr emoji, přepnout jeho záložku, vložit emoji do psacího pole.
     ToggleEmoji,
     ReadHorizons(ConversationId, Result<Vec<tymy_core::ReadHorizon>, Failure>),
+    /// Překreslit průběh nahrávání souborů.
+    UploadTick,
     /// Dotáhnout fotky, které chtělo vykreslování.
     PhotoTick,
     PhotoLoaded(UserId, Result<Option<Arc<Vec<u8>>>, Failure>),
@@ -707,7 +709,7 @@ impl Msg {
             Msg::ClearSearch => debug!("update: ClearSearch"),
             Msg::ToggleEmoji => debug!("update: ToggleEmoji"),
             Msg::PickFiles => debug!("update: PickFiles"),
-            Msg::PhotoTick => {}
+            Msg::PhotoTick | Msg::UploadTick => {}
             Msg::ReadHorizons(id, r) => debug!(%id, ok = r.is_ok(), "update: ReadHorizons"),
             Msg::PhotoLoaded(mri, r) => debug!(%mri, ok = r.is_ok(), "update: PhotoLoaded"),
             Msg::AddFiles(f) => debug!(n = f.len(), "update: AddFiles"),
@@ -1109,6 +1111,8 @@ fn read_state(others: &[tymy_core::ReadHorizon], id: &MessageId) -> Option<ReadS
 
 /// Kolik fotek se stahuje najednou.
 const PHOTOS_IN_FLIGHT: usize = 6;
+/// Jak často se překresluje průběh nahrávání souborů.
+const UPLOAD_TICK: Duration = Duration::from_millis(300);
 /// Jak často se vyřizují požadavky na fotky z vykreslování.
 const PHOTO_TICK: Duration = Duration::from_millis(500);
 
@@ -1424,8 +1428,9 @@ pub struct App {
     roster_loading: HashSet<ConversationId>,
     /// Obrázky právě odesílané (vrátí se při chybě).
     in_flight_images: Vec<PendingImage>,
-    /// Soubory právě odesílané (vrátí se při chybě).
+    /// Soubory právě odesílané (vrátí se při chybě) a průběh jejich nahrávání.
     in_flight_files: Vec<std::path::PathBuf>,
+    upload_progress: tymy_core::UploadProgress,
     /// Zpráva, na kterou se odpovídá, a odpověď právě odesílaná (vrátí se při chybě).
     replying: Option<ReplyRef>,
     in_flight_reply: Option<ReplyRef>,
@@ -1570,6 +1575,7 @@ impl App {
             roster_loading: HashSet::new(),
             in_flight_images: vec![],
             in_flight_files: vec![],
+            upload_progress: Default::default(),
             replying: None,
             in_flight_reply: None,
             editing: None,
@@ -1828,6 +1834,12 @@ impl App {
                 iced::time::every(REFRESH).map(|_| Msg::Tick),
                 iced::time::every(CALENDAR_TICK).map(|_| Msg::CalendarTick),
                 iced::time::every(PHOTO_TICK).map(|_| Msg::PhotoTick),
+                // průběh nahrávání: překreslit
+                if self.sending && !self.in_flight_files.is_empty() {
+                    iced::time::every(UPLOAD_TICK).map(|_| Msg::UploadTick)
+                } else {
+                    Subscription::none()
+                },
                 if self.call.as_ref().is_some_and(|c| c.since.is_some()) {
                     iced::time::every(Duration::from_secs(1)).map(|_| Msg::CallTick)
                 } else {
@@ -2902,7 +2914,8 @@ impl App {
                 return Task::none();
             }
         }
-        self.read_checked.insert(id.clone(), std::time::Instant::now());
+        self.read_checked
+            .insert(id.clone(), std::time::Instant::now());
         self.read_loading.insert(id.clone());
         let backend = session.backend.clone();
         Task::perform(
@@ -5413,6 +5426,7 @@ impl App {
                 Task::none()
             }
             Msg::PhotoTick => self.fetch_photos(),
+            Msg::UploadTick => Task::none(),
             Msg::PhotoLoaded(mri, r) => {
                 self.photos_in_flight = self.photos_in_flight.saturating_sub(1);
                 let now = unix_now();
@@ -6620,6 +6634,10 @@ impl App {
                     reply_to,
                     mentions,
                     files: self.in_flight_files.clone(),
+                    progress: {
+                        self.upload_progress = Default::default();
+                        self.upload_progress.clone()
+                    },
                 });
                 // U nového chatu: když vlákno neexistuje, založit ho a poslat znovu.
                 let draft_peer = self.draft_people.get(&id).map(|p| p.mri.clone());
@@ -9062,10 +9080,11 @@ impl App {
             container(
                 row![
                     iced::widget::Row::with_children(chips).spacing(6).wrap(),
-                    text(if self.sending {
-                        "Nahrávám a odesílám…"
-                    } else {
-                        ""
+                    text(match (self.sending, self.upload_progress.percent()) {
+                        (false, _) => String::new(),
+                        (true, Some(p)) if p < 100 => format!("Nahrávám… {p} %"),
+                        (true, Some(_)) => "Odesílám…".to_owned(),
+                        (true, None) => "Připravuji…".to_owned(),
                     })
                     .size(12)
                     .style(muted),

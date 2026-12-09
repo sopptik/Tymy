@@ -1138,6 +1138,7 @@ impl TeamsBackend {
         &self,
         path: &std::path::Path,
         recipients: &[String],
+        progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<serde_json::Value> {
         use reqwest::Method;
         let name = path
@@ -1182,6 +1183,7 @@ impl TeamsBackend {
                 &folder,
                 &name,
                 path,
+                progress,
             )
             .await
             {
@@ -1502,8 +1504,19 @@ impl ChatBackend for TeamsBackend {
         let mut files = vec![];
         if !message.files.is_empty() {
             let recipients = self.file_recipients(conversation).await?;
-            for path in &message.files {
-                files.push(self.upload_chat_file(path, &recipients).await?);
+            let sizes: Vec<u64> = message
+                .files
+                .iter()
+                .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+                .collect();
+            let progress = &message.progress;
+            progress.set_done(0);
+            progress.set_total(sizes.iter().sum::<u64>().max(1));
+            let mut before = 0;
+            for (path, size) in message.files.iter().zip(&sizes) {
+                let report = |n: u64| progress.set_done(before + n);
+                files.push(self.upload_chat_file(path, &recipients, &report).await?);
+                before += size;
             }
         }
         let name = self.profile.display_name.as_deref();
