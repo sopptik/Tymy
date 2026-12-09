@@ -12,10 +12,12 @@ pub enum Clip {
         height: u32,
     },
     Text(String),
+    /// Soubory zkopírované ve správci souborů (`text/uri-list`).
+    Files(Vec<std::path::PathBuf>),
     Empty,
 }
 
-/// Přečte schránku: přednostně obrázek, jinak text. Blokující, volat mimo hlavní vlákno.
+/// Přečte schránku: přednostně soubory ze správce souborů, pak obrázek, jinak text. Blokující, volat mimo hlavní vlákno.
 pub fn read() -> Clip {
     let mut cb = match arboard::Clipboard::new() {
         Ok(cb) => cb,
@@ -24,6 +26,17 @@ pub fn read() -> Clip {
             return Clip::Empty;
         }
     };
+    // zkopírovaný soubor nabízí i text (cestu): soubory proto mají přednost
+    match cb.get().file_list() {
+        Ok(files) => {
+            let files: Vec<_> = files.into_iter().filter(|f| f.is_file()).collect();
+            if !files.is_empty() {
+                return Clip::Files(files);
+            }
+        }
+        Err(arboard::Error::ContentNotAvailable) => {}
+        Err(e) => tracing::debug!(error = %e, "soubory ve schránce nejsou"),
+    }
     match cb.get_image() {
         Ok(img) => match encode_png(img.width as u32, img.height as u32, &img.bytes) {
             Ok(png) => {

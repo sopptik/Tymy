@@ -976,6 +976,7 @@ impl Msg {
                 kind = match c {
                     Clip::Image { .. } => "image",
                     Clip::Text(_) => "text",
+                    Clip::Files(_) => "files",
                     Clip::Empty => "empty",
                 },
                 "update: Pasted"
@@ -5397,6 +5398,7 @@ impl App {
                 Task::none()
             }
             Msg::Pasted(Clip::Empty) => Task::none(),
+            Msg::Pasted(Clip::Files(files)) => Task::done(Msg::AddFiles(files)),
             Msg::RemovePending(i) => {
                 if i < self.pending_images.len() {
                     self.pending_images.remove(i);
