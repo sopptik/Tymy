@@ -186,6 +186,14 @@ pub struct Message {
     pub mentions: Vec<MessageMention>,
 }
 
+/// Kam až má člen chatu přečteno (z `consumptionhorizons` vlákna).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadHorizon {
+    pub user: UserId,
+    /// Id poslední přečtené zprávy (číselné id zprávy chat služby).
+    pub last_read: u64,
+}
+
 /// Zmínka v přijaté zprávě: `itemid` úseku v HTML → osoba.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageMention {

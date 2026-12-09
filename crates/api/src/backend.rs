@@ -1860,6 +1860,14 @@ impl ChatBackend for TeamsBackend {
         ))
     }
 
+    async fn read_horizons(
+        &self,
+        conversation: &ConversationId,
+    ) -> Result<Vec<tymy_core::ReadHorizon>> {
+        self.call(|s| async move { chat::read_horizons(&self.http, &s, conversation).await })
+            .await
+    }
+
     async fn user_photo(&self, user: &tymy_core::UserId) -> Result<Option<Vec<u8>>> {
         // jen účty Microsoft 365 (object id); Graph vrátí fotku i lidem z vlastního tenantu
         let Some(oid) = user.as_str().strip_prefix("8:orgid:") else {

@@ -487,6 +487,56 @@ pub async fn create_thread(
         .ok_or_else(|| Error::Protocol("server nevrátil id založeného chatu".into()))
 }
 
+/// Stav přečtení členů vlákna: `GET /v1/threads/{id}/consumptionhorizons`
+/// → `{consumptionhorizons: [{id: "8:…", consumptionhorizon: "<id zprávy>;<čas>;<clientmessageid>",
+/// messageVisibilityTime}]}`. První číslo je id poslední přečtené zprávy (ověřeno 2026-12-09
+/// na vlastním chatu 1:1: shoduje se s id zprávy).
+pub async fn read_horizons(
+    http: &Http,
+    session: &SkypeSession,
+    conversation: &ConversationId,
+) -> Result<Vec<tymy_core::ReadHorizon>> {
+    let url = api_url(
+        session,
+        &[
+            "v1",
+            "threads",
+            conversation.as_str(),
+            "consumptionhorizons",
+        ],
+    );
+    let resp = authed(http.client.get(url), session)
+        .send_logged()
+        .await
+        .map_err(net_err)?;
+    let v: Value = json(check(resp).await?).await?;
+    Ok(parse_horizons(&v))
+}
+
+fn parse_horizons(v: &Value) -> Vec<tymy_core::ReadHorizon> {
+    v.get("consumptionhorizons")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|h| {
+                    let user = h.get("id")?.as_str()?;
+                    let last_read = h
+                        .get("consumptionhorizon")?
+                        .as_str()?
+                        .split(';')
+                        .next()?
+                        .parse()
+                        .ok()?;
+                    Some(tymy_core::ReadHorizon {
+                        user: UserId(user.to_owned()),
+                        last_read,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Členové vlákna (skupinového chatu): `GET /v1/threads/{id}?view=msnp24Equivalent`
 /// → `{members: [{id: "8:orgid:…", role}, …]}`. NEOVĚŘENO proti produkci (protokol Skype).
 pub async fn thread_members(
@@ -625,6 +675,29 @@ fn same_origin(session: &SkypeSession, link: &str) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_read_horizons() {
+        let v = json!({"id": "19:x@unq.gbl.spaces", "version": "1", "consumptionhorizons": [
+            {"id": "8:orgid:a", "consumptionhorizon": "1700000000500;1700000000900;77",
+             "messageVisibilityTime": 1600000000000i64},
+            {"id": "8:orgid:b", "consumptionhorizon": "0;0;0"},
+            {"id": "8:orgid:c", "consumptionhorizon": "nesmysl"},
+        ]});
+        assert_eq!(
+            parse_horizons(&v),
+            vec![
+                tymy_core::ReadHorizon {
+                    user: UserId("8:orgid:a".into()),
+                    last_read: 1700000000500
+                },
+                tymy_core::ReadHorizon {
+                    user: UserId("8:orgid:b".into()),
+                    last_read: 0
+                },
+            ]
+        );
+    }
     use chrono::Duration;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};

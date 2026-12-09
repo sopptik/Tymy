@@ -311,6 +311,18 @@ přímo v HTML obsahu zprávy:
   "filename": "MicrosoftTeams-image.png", …}` ✅.
 - Ladění: `tymy-cli media <url> -o soubor`.
 
+### Stav přečtení (read receipts) 🟡 implementováno, ověřit naživo (2026-12-09)
+- `GET {chat služba}/v1/threads/{id}/consumptionhorizons` → `{id, version, consumptionhorizons:
+  [{id: "8:…", consumptionhorizon: "<id zprávy>;<čas ms>;<clientmessageid>",
+  messageVisibilityTime}]}` – záznam pro každého člena včetně mě.
+- Ověřeno na vlastním chatu 1:1 (jen vztahy, žádné hodnoty): první číslo je id poslední přečtené
+  zprávy (shoduje se s id zprávy v chatu), druhé čas přečtení ≥ prvnímu, třetí clientmessageid.
+- Moje zpráva `n` je přečtená členem, když jeho první číslo ≥ `n`. Neukazuje se u kanálů a ve
+  skupinách nad 20 členů (jako Teams).
+- Trouter změny přečtení samostatně nehlásí (nemáme zmapované): dotaz při otevření chatu a pak
+  každých 10 s, dokud moje poslední zpráva není přečtená všemi; nová zpráva od někoho jiného
+  dotaz uspíší.
+
 ### Profilové fotky ✅ (2026-12-07)
 - `GET /v1.0/users/{oid}/photos/96x96/$value` (Graph, token Graph), oid z MRI `8:orgid:<oid>`.
   404 = bez fotky (pak ještě `/photo/$value` – menší originál nemá velikost 96×96).

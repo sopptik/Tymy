@@ -225,6 +225,14 @@ pub trait ChatBackend: Send + Sync {
     }
 
     /// Profilová fotka osoby (JPEG/PNG); `None`, když žádnou nemá nebo není dostupná.
+    /// Kam až mají členové chatu přečteno (včetně mě). Prázdné = nevíme.
+    async fn read_horizons(
+        &self,
+        _conversation: &ConversationId,
+    ) -> Result<Vec<crate::ReadHorizon>> {
+        Ok(vec![])
+    }
+
     async fn user_photo(&self, _user: &crate::UserId) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }

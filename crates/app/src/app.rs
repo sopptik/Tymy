@@ -617,6 +617,7 @@ pub enum Msg {
     Left(ConversationId, Result<(), Failure>),
     /// Otevřít/zavřít výběr emoji, přepnout jeho záložku, vložit emoji do psacího pole.
     ToggleEmoji,
+    ReadHorizons(ConversationId, Result<Vec<tymy_core::ReadHorizon>, Failure>),
     /// Dotáhnout fotky, které chtělo vykreslování.
     PhotoTick,
     PhotoLoaded(UserId, Result<Option<Arc<Vec<u8>>>, Failure>),
@@ -707,6 +708,7 @@ impl Msg {
             Msg::ToggleEmoji => debug!("update: ToggleEmoji"),
             Msg::PickFiles => debug!("update: PickFiles"),
             Msg::PhotoTick => {}
+            Msg::ReadHorizons(id, r) => debug!(%id, ok = r.is_ok(), "update: ReadHorizons"),
             Msg::PhotoLoaded(mri, r) => debug!(%mri, ok = r.is_ok(), "update: PhotoLoaded"),
             Msg::AddFiles(f) => debug!(n = f.len(), "update: AddFiles"),
             Msg::FilesPickFailed(e) => debug!(%e, "update: FilesPickFailed"),
@@ -1079,6 +1081,30 @@ fn decode_photo_cache(raw: &[u8]) -> (i64, &[u8]) {
         }
         _ => (0, raw),
     }
+}
+
+/// Jak často se ověřuje přečtení, dokud moje poslední zpráva není přečtená všemi.
+const READ_CHECK: Duration = Duration::from_secs(10);
+/// Nad tolik členů se stav přečtení neukazuje (Teams ho u velkých skupin nemá).
+const READ_MAX_MEMBERS: usize = 20;
+
+/// Stav přečtení mé zprávy: kolik ostatních ji přečetlo z kolika.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadState {
+    read_by: usize,
+    of: usize,
+}
+
+/// Stav přečtení zprávy `id` podle horizontů ostatních (bez mě); `None` = neukazovat.
+fn read_state(others: &[tymy_core::ReadHorizon], id: &MessageId) -> Option<ReadState> {
+    let n: u64 = id.as_str().parse().ok()?;
+    if others.is_empty() || others.len() > READ_MAX_MEMBERS {
+        return None;
+    }
+    Some(ReadState {
+        read_by: others.iter().filter(|h| h.last_read >= n).count(),
+        of: others.len(),
+    })
 }
 
 /// Kolik fotek se stahuje najednou.
@@ -1454,6 +1480,11 @@ pub struct App {
     originals: HashMap<String, std::path::PathBuf>,
     /// Právě stahované přílohy a obrázky (URL).
     downloading: HashSet<String>,
+    /// Kam až mají přečteno ostatní členové chatu (bez mě), podle chatu.
+    read_horizons: HashMap<ConversationId, Vec<tymy_core::ReadHorizon>>,
+    /// Kdy se stav přečtení chatu naposledy ptal serveru (a zda dotaz běží).
+    read_checked: HashMap<ConversationId, std::time::Instant>,
+    read_loading: HashSet<ConversationId>,
     /// Profilové fotky podle MRI.
     photos: HashMap<UserId, PhotoState>,
     /// Fotky, které vykreslování chtělo a ještě nemá (vyřídí [`Msg::PhotoTick`]).
@@ -1609,6 +1640,9 @@ impl App {
             event_busy: false,
             originals: HashMap::new(),
             downloading: HashSet::new(),
+            read_horizons: HashMap::new(),
+            read_checked: HashMap::new(),
+            read_loading: HashSet::new(),
             photos: HashMap::new(),
             wanted_photos: Default::default(),
             photos_in_flight: 0,
@@ -2827,6 +2861,59 @@ impl App {
         self.index_queue.retain(|c| c != &id);
     }
 
+    /// Zeptá se serveru, kam až mají ostatní v otevřeném chatu přečteno. Bez `force` jen
+    /// když moje poslední zpráva ještě není přečtená všemi a od minula uběhlo [`READ_CHECK`].
+    fn refresh_read(&mut self, force: bool) -> Task<Msg> {
+        let Some(id) = self.selected.clone() else {
+            return Task::none();
+        };
+        let Some(session) = self.session().cloned() else {
+            return Task::none();
+        };
+        let chat = self
+            .conversations
+            .iter()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.kind != ConversationKind::Channel);
+        if !chat || self.is_draft(&id) || self.read_loading.contains(&id) {
+            return Task::none();
+        }
+        if !force {
+            if self
+                .read_checked
+                .get(&id)
+                .is_some_and(|t| t.elapsed() < READ_CHECK)
+            {
+                return Task::none();
+            }
+            let mine_last = self.messages.get(&id).and_then(|msgs| {
+                msgs.iter()
+                    .rev()
+                    .find(|m| !m.deleted && m.is_user_content() && is_me(&session.profile, m))
+            });
+            let waiting = match (mine_last, self.read_horizons.get(&id)) {
+                (None, _) => false,
+                (Some(_), None) => true,
+                (Some(m), Some(others)) => {
+                    read_state(others, &m.id).is_some_and(|r| r.read_by < r.of)
+                }
+            };
+            if !waiting {
+                return Task::none();
+            }
+        }
+        self.read_checked.insert(id.clone(), std::time::Instant::now());
+        self.read_loading.insert(id.clone());
+        let backend = session.backend.clone();
+        Task::perform(
+            {
+                let id = id.clone();
+                async move { backend.read_horizons(&id).await.map_err(Failure::from) }
+            },
+            move |r| Msg::ReadHorizons(id.clone(), r),
+        )
+    }
+
     /// Fotka osoby pro avatar; když ji ještě nemáme, poznamená si ji ke stažení.
     /// Fotka starší než týden se ukáže a zároveň zařadí k novému stažení.
     fn photo(&self, mri: &UserId) -> Option<image::Handle> {
@@ -3976,6 +4063,13 @@ impl App {
                         }
                         Event::NewMessage(m) => {
                             self.typing.remove(&m.conversation_id);
+                            if self.selected.as_ref() == Some(&m.conversation_id)
+                                && m.sender.is_some()
+                                && m.sender != me
+                            {
+                                // kdo píše, ten má přečteno: ověřit hned při dalším tiku
+                                self.read_checked.remove(&m.conversation_id);
+                            }
                             // obsah přišel trouterem: ukázat hned, dotaz jen u neznámého chatu
                             match self.apply_live_message(m, true) {
                                 Some(task) => ring_tasks.push(task),
@@ -4621,7 +4715,7 @@ impl App {
             }
 
             Msg::Tick => {
-                let presence = self.sync_presence();
+                let presence = Task::batch([self.sync_presence(), self.refresh_read(false)]);
                 self.typing.retain(|_, at| at.elapsed() < TYPING_TTL);
                 // se živým kanálem stačí dotaz jako pojistka jednou za čas
                 let due = !self.messaging_live
@@ -4888,6 +4982,7 @@ impl App {
                 self.new_below = false;
                 let cached = self.load_cached_messages(&id);
                 self.mark_read(&id);
+                let read = self.refresh_read(true);
                 let fetch = if self.fresh.contains(&id) {
                     Task::none()
                 } else {
@@ -4896,6 +4991,7 @@ impl App {
                 Task::batch([
                     cached,
                     fetch,
+                    read,
                     operation::focus(COMPOSER),
                     operation::snap_to_end(MESSAGES),
                 ])
@@ -5297,6 +5393,22 @@ impl App {
             Msg::RemoveLastPending => {
                 if self.pending_files.pop().is_none() {
                     self.pending_images.pop();
+                }
+                Task::none()
+            }
+            Msg::ReadHorizons(id, r) => {
+                self.read_loading.remove(&id);
+                match r {
+                    Ok(list) => {
+                        let me = self.session().map(|s| my_mri(&s.profile));
+                        let others = list
+                            .into_iter()
+                            .filter(|h| Some(&h.user) != me.as_ref())
+                            .collect();
+                        self.read_horizons.insert(id, others);
+                    }
+                    // stav přečtení je jen doplněk: chybu jen zalogovat
+                    Err(e) => tracing::debug!(%id, error = %e.text, "stav přečtení"),
                 }
                 Task::none()
             }
@@ -8734,6 +8846,7 @@ impl App {
         }
 
         let mut list = Column::new().spacing(3).padding([16, 24]);
+        let read_others = self.read_horizons.get(&conv.id).map(Vec::as_slice);
         // Some(true) = jsou starší zprávy (na serveru nebo aspoň v cache), None = načítá se
         let older = if self.older_in_store.contains(&conv.id) {
             Some(true)
@@ -8892,6 +9005,9 @@ impl App {
                     bubble_max,
                     presence: m.sender.as_ref().and_then(|u| self.presence.get(u)),
                     photo: m.sender.as_ref().and_then(|u| self.photo(u)),
+                    read: read_others
+                        .filter(|_| is_me(&session.profile, m))
+                        .and_then(|others| read_state(others, &m.id)),
                 },
             ));
             prev = Some(m);
@@ -10086,6 +10202,44 @@ struct MessageUi<'a> {
     presence: Option<&'a Presence>,
     /// Fotka odesílatele (místo iniciál).
     photo: Option<image::Handle>,
+    /// U mé zprávy: kolik ostatních ji přečetlo.
+    read: Option<ReadState>,
+}
+
+/// Značka u mé zprávy: ✓ odesláno, 👁 přečteno všemi; v tooltipu podrobnosti.
+fn read_mark<'a>(read: Option<ReadState>) -> Element<'a, Msg> {
+    const W: f32 = 16.0;
+    let Some(r) = read else {
+        return space().width(W).into();
+    };
+    let (icon, tip) = if r.read_by == r.of {
+        (
+            "👁",
+            if r.of == 1 {
+                "Přečteno".to_owned()
+            } else {
+                "Přečetli všichni".to_owned()
+            },
+        )
+    } else if r.read_by == 0 {
+        ("✓", "Odesláno".to_owned())
+    } else {
+        ("✓", format!("Přečetli {} z {}", r.read_by, r.of))
+    };
+    iced::widget::tooltip(
+        container(text(icon).font(style::EMOJI).size(11).style(muted))
+            .width(W)
+            .center_x(W)
+            .padding(iced::Padding {
+                bottom: 2.0,
+                ..Default::default()
+            }),
+        container(text(tip).size(11))
+            .padding([3, 8])
+            .style(style::tooltip),
+        iced::widget::tooltip::Position::Left,
+    )
+    .into()
 }
 
 /// Prostý text zprávy pro kopírování (bez obrázků; přílohy jako názvy).
@@ -10285,7 +10439,11 @@ fn message_view<'a>(
         });
     }
     col = col.push(if mine {
-        Element::from(row![space::horizontal(), bubble])
+        Element::from(
+            row![space::horizontal(), bubble, read_mark(ui.read)]
+                .spacing(4)
+                .align_y(iced::Alignment::End),
+        )
     } else {
         Element::from(row![bubble, space::horizontal()])
     });
@@ -11646,6 +11804,22 @@ async fn sign_out(id: AccountId) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_state_counts_others() {
+        let h = |u: &str, n| tymy_core::ReadHorizon {
+            user: UserId(u.into()),
+            last_read: n,
+        };
+        let others = [h("8:orgid:a", 200), h("8:orgid:b", 100)];
+        let at = |id: &str| read_state(&others, &MessageId(id.into()));
+        assert_eq!(at("100"), Some(ReadState { read_by: 2, of: 2 }));
+        assert_eq!(at("150"), Some(ReadState { read_by: 1, of: 2 }));
+        assert_eq!(at("300"), Some(ReadState { read_by: 0, of: 2 }));
+        // lokálně odeslaná (ještě bez čísla od serveru) a chat bez ostatních
+        assert_eq!(at("tymy-local-1"), None);
+        assert_eq!(read_state(&[], &MessageId("100".into())), None);
+    }
 
     #[test]
     fn photo_cache_roundtrip() {

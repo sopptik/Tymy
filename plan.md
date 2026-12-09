@@ -326,6 +326,9 @@ samostatného commitu“)
    u 1:1 podle id chatu, u skupin podle členů vlákna (ověřeno), pak `fetchShortProfile`;
    i u chatů, které přibudou za běhu. Lidé z jiných organizací profil nevrátí, pro ně
    zůstává záloha z historie zpráv.
+- 🟡 **Stav přečtení** (2026-12-09, uživatel: „dodělej mi informaci (očíčko nebo zaškrtávátko)
+  o přečtení“): u mých zpráv ✓ odesláno / 👁 přečteno, ve skupině tooltip „Přečetli 2 z 5“;
+  `threads/{id}/consumptionhorizons`. Ověřit naživo (uživatel).
 - ✅ **Profilové fotky místo iniciál** (2026-12-07, uživatel: „šlo by dodělat fotky místo
   iniciálů?“): Graph `users/{oid}/photos/96x96`, cache médií, bez fotky iniciály.
   Obnova 1× týdně (2026-12-07, uživatel: „udělej 1xtýdně synchronizaci“).
